@@ -20,6 +20,7 @@ class ContactInquiryController extends Controller
             'guest_email' => $validated['guest_email'],
             'guest_phone' => $validated['guest_phone'],
             'resort_name' => $validated['resort_name'],
+            'branch_id' => $validated['branch_id'] ?? null,
             'subject' => $validated['subject'],
             'message' => $validated['message'],
             'status' => 'pending',

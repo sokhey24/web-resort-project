@@ -93,8 +93,8 @@ export function useGuestFoodOrders(user) {
 
   const orders = useMemo(() => {
     void localTick;
-    const local = getDiningOrderHistory();
     const userId = user?.raw?.id ?? user?.id ?? null;
+    const local = getDiningOrderHistory(userId);
     return mergeOrders(apiRows, local, userId);
   }, [apiRows, localTick, user]);
 

@@ -2,7 +2,7 @@ import config from "../../util/config";
 import { asList as asListUtil } from "../../util/asList";
 import { BRAND, STATUS_COLORS } from "../../theme/brandTokens";
 
-export const ROOM_STATUSES = ["available", "occupied", "reserved", "maintenance"];
+export const ROOM_STATUSES = ["available", "occupied", "reserved", "cleaning", "maintenance"];
 
 export const STATUS_STYLE = {
   available: {
@@ -19,6 +19,11 @@ export const STATUS_STYLE = {
     dot: "bg-status-reserved",
     light: "bg-blue-50 text-blue-700 ring-blue-200",
     dark: "bg-blue-900/40 text-blue-400 ring-blue-700",
+  },
+  cleaning: {
+    dot: "bg-violet-500",
+    light: "bg-violet-50 text-violet-700 ring-violet-200",
+    dark: "bg-violet-900/40 text-violet-400 ring-violet-700",
   },
   maintenance: {
     dot: "bg-status-maintenance",
@@ -113,8 +118,8 @@ export function roomCellTextClass(dark) {
 export function roomStatusSearchClass(dark) {
   const focus = "focus:outline-none focus:ring-2 focus:ring-brand-accent/30";
   return dark
-    ? `pl-9 pr-3 py-1.5 text-sm border border-brand-border-dark bg-gray-700 text-gray-100 placeholder:text-slate-500 rounded-brand ${focus} w-48`
-    : `pl-9 pr-3 py-1.5 text-sm border border-brand-border-light rounded-brand ${focus} w-48`;
+    ? `pl-9 pr-3 py-1.5 text-sm border border-brand-border-dark bg-gray-700 text-gray-100 placeholder:text-slate-500 rounded-brand ${focus} w-full`
+    : `pl-9 pr-3 py-1.5 text-sm border border-brand-border-light rounded-brand ${focus} w-full`;
 }
 
 export function roomPaginationNavBtnClass(dark) {
@@ -188,26 +193,67 @@ export function imageUrl(path) {
       const base = config.image_path.replace(/\/+$/, "");
       return `${base}/${storageTail[1]}`;
     }
+    if (/\.r2\.dev\//i.test(str) || /cloudflarestorage\.com\//i.test(str)) {
+      return str;
+    }
     return str;
   }
-  return `${config.image_path}${str.replace(/^\/+/, "")}`;
+  const base = config.image_path.replace(/\/+$/, "");
+  const relative = str.replace(/^\/+/, "");
+  if (str.startsWith(base)) {
+    return str;
+  }
+  return `${config.image_path}${relative}`;
 }
 
 export function roomImageSrc(image) {
   if (!image) return null;
-  return imageUrl(image.image_path || image.path || image.url);
+  // The API's absolute R2 `url` is authoritative; a bare `image_path` key would resolve against the wrong host.
+  return imageUrl(image.url || image.image_path || image.path);
 }
 
 export function primaryRoomImage(room) {
-  const images = Array.isArray(room?.images) ? room.images : [];
-  return images.find((img) => img.is_primary) || images[0] || null;
+  if (!room) return null;
+  const images = room.images || [];
+  const primary = images.find((img) => img.is_primary);
+  if (primary?.image_url) return primary.image_url;
+  const primaryPath = primary ? roomImageSrc(primary) : null;
+  if (primaryPath) return primaryPath;
+  if (images[0]?.image_url) return images[0].image_url;
+  const firstRoom = roomImageSrc(images[0]);
+  if (firstRoom) return firstRoom;
+  const typeImg = room.room_type?.images?.[0];
+  if (typeImg?.image_url) return typeImg.image_url;
+  return roomImageSrc(typeImg) || null;
 }
+
+/** Nightly rate for display: room override when positive, else room type base price. */
+export function resolveRoomPrice(room) {
+  const directPrice = Number(room?.effective_price ?? room?.effective_price_per_night ?? room?.price_per_night);
+  if (!Number.isNaN(directPrice) && directPrice > 0) {
+    return directPrice;
+  }
+  const basePrice = Number(room?.room_type?.base_price);
+  if (!Number.isNaN(basePrice) && basePrice > 0) {
+    return basePrice;
+  }
+  return 0;
+}
+
+const ROOM_IMAGE_MIME_SET = new Set(
+  ROOM_IMAGE_ACCEPT.split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
 
 export function validateRoomImageFile(file) {
   if (!file) return "Select an image file.";
   const type = String(file.type || "").toLowerCase();
   if (type && !type.startsWith("image/")) {
     return "File must be an image.";
+  }
+  if (type && ROOM_IMAGE_MIME_SET.size && !ROOM_IMAGE_MIME_SET.has(type)) {
+    return "Use JPEG, PNG, GIF, WebP, or BMP.";
   }
   if (file.size > ROOM_IMAGE_MAX_KB * 1024) {
     return `Image must be ${ROOM_IMAGE_MAX_KB / 1024} MB or smaller.`;
@@ -288,10 +334,38 @@ export function roomTypeAmenities(type, facilities = []) {
   return [...new Set(names)];
 }
 
-export function roomActionClass(dark) {
-  return `inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors !border-0 !shadow-none h-auto px-4 py-2 ${
-    dark ? "!bg-blue-900/40 !text-blue-400 hover:!bg-blue-900/70" : "!bg-blue-50 !text-brand-accent hover:!bg-blue-100"
+export const tableActionBase =
+  "shrink-0 inline-flex items-center justify-center gap-1 !border-0 !shadow-none !h-7 px-2.5 text-xs font-semibold rounded-[8px] transition-colors cursor-pointer select-none";
+
+export function tableActionClass(dark, variant = "primary") {
+  if (variant === "danger" || variant === "delete") {
+    return `${tableActionBase} ${
+      dark ? "!bg-red-900/30 !text-red-400 hover:!bg-red-900/60" : "!bg-red-50 !text-red-600 hover:!bg-red-100"
+    }`;
+  }
+  if (variant === "edit" || variant === "orange") {
+    return `${tableActionBase} ${
+      dark ? "!bg-orange-950/40 !text-orange-400 hover:!bg-orange-950/70" : "!bg-[#FFF3E8] !text-[#FF6B00] hover:!bg-orange-100"
+    }`;
+  }
+  if (variant === "warn" || variant === "cancel") {
+    return `${tableActionBase} ${
+      dark ? "!bg-amber-900/35 !text-amber-400 hover:!bg-amber-900/60" : "!bg-amber-50 !text-amber-700 hover:!bg-amber-100"
+    }`;
+  }
+  if (variant === "neutral" || variant === "folio") {
+    return `${tableActionBase} ${
+      dark ? "!bg-slate-700/60 !text-slate-200 hover:!bg-slate-700" : "!bg-slate-100 !text-slate-700 hover:!bg-slate-200"
+    }`;
+  }
+  // Default 'primary' / 'view'
+  return `${tableActionBase} ${
+    dark ? "!bg-blue-900/40 !text-blue-300 hover:!bg-blue-900/70" : "!bg-blue-50 !text-blue-700 hover:!bg-blue-100"
   }`;
+}
+
+export function roomActionClass(dark) {
+  return tableActionClass(dark, "primary");
 }
 
 export function roomPrimaryBtnClass() {
@@ -315,10 +389,25 @@ export function roomSearchClass(dark) {
     : `pl-9 pr-3 py-1.5 w-full min-w-[200px] text-sm border border-brand-border-light bg-brand-card-light text-brand-navy placeholder:text-slate-500 rounded-brand ${focus}`;
 }
 
+function normalizeFieldHelp(fieldName, help) {
+  const text = String(help || "");
+  if (!text) return text;
+  if (fieldName === "room_number" && /already been taken|unique/i.test(text)) {
+    return "This room number is already taken in this branch.";
+  }
+  if (fieldName === "name" && /already been taken|unique/i.test(text)) {
+    return "A room type with this name already exists in this branch.";
+  }
+  return text;
+}
+
 export function applyFormErrors(form, errors) {
   if (!errors || !form) return;
   const fields = Object.keys(errors)
     .filter((k) => k !== "message" && errors[k]?.help)
-    .map((k) => ({ name: k, errors: [errors[k].help] }));
+    .map((k) => ({
+      name: k,
+      errors: [normalizeFieldHelp(k, errors[k].help)],
+    }));
   if (fields.length) form.setFields(fields);
 }

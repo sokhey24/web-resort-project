@@ -49,6 +49,27 @@ export const RoomCardSkeleton = () => {
   );
 };
 
+export const CompactReviewCardSkeleton = () => {
+  return (
+    <div className="h-full w-full rounded-2xl border border-border bg-surface p-5 sm:p-6 shadow-sm">
+      <div className="flex min-w-0 flex-1 gap-4">
+        <Skeleton className="h-12 w-12 shrink-0 rounded-full" />
+        <div className="flex min-w-0 flex-1 flex-col space-y-2">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-3 w-44" />
+          <div className="flex gap-1 pt-0.5">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <Skeleton key={i} className="h-4 w-4 rounded-sm" />
+            ))}
+          </div>
+          <Skeleton className="h-3 w-full" />
+          <Skeleton className="h-3 w-5/6" />
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const GuestReviewCardSkeleton = () => {
   return (
     <div className="rounded-[var(--radius-modal)] overflow-hidden border border-gold/30 bg-gradient-to-r from-slate-950 via-surface to-slate-950 flex flex-col lg:flex-row">
@@ -67,6 +88,18 @@ export const GuestReviewCardSkeleton = () => {
     </div>
   );
 };
+
+export const RoomsSkeleton = ({ count = 6 }) => (
+  <div
+    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8"
+    aria-busy="true"
+    aria-label="Loading accommodations"
+  >
+    {Array.from({ length: count }, (_, i) => (
+      <RoomCardSkeleton key={i} />
+    ))}
+  </div>
+);
 
 export const PageSkeleton = () => {
   return (

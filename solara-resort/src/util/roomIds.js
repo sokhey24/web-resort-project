@@ -1,5 +1,8 @@
 export function normalizeRoomIds(draft) {
   if (!draft) return [];
+  if (Array.isArray(draft.roomIds) && draft.roomIds.length === 0) {
+    return [];
+  }
   const fromArray = Array.isArray(draft.roomIds)
     ? draft.roomIds.map((id) => Number(id)).filter((id) => id > 0)
     : [];
@@ -25,15 +28,7 @@ export function roomIdsFromSortKey(key) {
     .filter((id) => id > 0);
 }
 
-export function syncDraftRoomFields(draft) {
-  const roomIds = normalizeRoomIds(draft);
-  return {
-    ...draft,
-    roomIds,
-    roomId: roomIds[0] ?? null,
-    roomsCount: roomIds.length || 1,
-  };
-}
+export { syncDraftRoomFields } from './bookingRoomWorkflow.js';
 
 /** Keep roomSelections aligned with roomIds; preserve known selection metadata. */
 export function reconcileRoomSelections(draft) {
@@ -51,7 +46,7 @@ export function reconcileRoomSelections(draft) {
   const roomSelections = roomIds.map((id) => {
     const known = byId.get(id);
     if (known) return known;
-    return { id, name: '', image: '', resortName: '' };
+    return { id, name: '', image: '', resortName: '', type: '' };
   });
 
   return { ...draft, roomIds, roomSelections };

@@ -1,13 +1,10 @@
-import { Button } from "antd";
-import { MdDelete, MdEdit, MdVisibility } from "react-icons/md";
+import RoomRowActions from "./RoomRowActions.jsx";
 import { RoomStatusBadge } from "./RoomStatus.jsx";
 import { PriceWithDiscount } from "./RoomPrice.jsx";
 import {
   effectiveDiscountPercent,
   formatPercent,
   primaryRoomImage,
-  roomActionClass,
-  roomImageSrc,
   roomPageTitleClass,
   roomCellTextClass,
   roomCellMutedClass,
@@ -38,6 +35,15 @@ export default function RoomList({
   const divider = dark ? "divide-brand-border-dark" : "divide-gray-200";
   const rowHover = roomRowHoverClass(dark);
 
+  // Frozen Action column: needs opaque backgrounds so scrolled content never shows through.
+  const stickyShadow = dark
+    ? "shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.35)]"
+    : "shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)]";
+  const stickyHeadBg = dark ? "bg-gray-700" : "bg-brand-surface-light";
+  const stickyCellBg = dark
+    ? "bg-brand-card-dark group-hover:bg-gray-700"
+    : "bg-brand-card-light group-hover:bg-brand-surface-light";
+
   const columns = [
     "No.",
     "Room Number",
@@ -61,7 +67,7 @@ export default function RoomList({
             {columns.map((h) => (
               <th
                 key={h}
-                className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider whitespace-nowrap ${thText} ${h === "No." ? "w-12" : ""} ${h === "Action" ? "text-center" : ""}`}
+                className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider whitespace-nowrap ${thText} ${h === "No." ? "w-12" : ""} ${h === "Action" ? `text-center min-w-[240px] sticky right-0 z-10 ${stickyHeadBg} ${stickyShadow}` : ""}`}
               >
                 {h}
               </th>
@@ -70,10 +76,9 @@ export default function RoomList({
         </thead>
         <tbody className={`${tbody} divide-y`}>
           {rooms.map((room, idx) => {
-            const primary = primaryRoomImage(room);
-            const src = roomImageSrc(primary);
+            const src = primaryRoomImage(room);
             return (
-              <tr key={room.id} className={`transition-colors ${rowHover}`}>
+              <tr key={room.id} className={`group transition-colors ${rowHover}`}>
                 <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{startIndex + idx + 1}</td>
                 <td className={`px-4 py-4 text-sm font-semibold whitespace-nowrap ${titleCls}`}>
                   {room.room_number}
@@ -100,7 +105,7 @@ export default function RoomList({
                 </td>
                 <td className={`px-4 py-4 text-sm whitespace-nowrap ${roomPriceAccentClass()}`}>
                   <PriceWithDiscount
-                    price={room.price_per_night}
+                    room={room}
                     percent={room.effective_discount_percent ?? effectiveDiscountPercent(room)}
                     dark={dark}
                   />
@@ -113,22 +118,16 @@ export default function RoomList({
                 <td className="px-4 py-4 whitespace-nowrap">
                   <RoomStatusBadge status={room.status} dark={dark} />
                 </td>
-                <td className="px-4 py-4">
-                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                    <Button className={roomActionClass(dark)} onClick={() => onView?.(room)}>
-                      <MdVisibility size={14} /> View
-                    </Button>
-                    {canEdit && (
-                      <Button className={roomActionClass(dark)} onClick={() => onEdit?.(room)}>
-                        <MdEdit size={14} /> Edit
-                      </Button>
-                    )}
-                    {canDelete && (
-                      <Button className={roomActionClass(dark)} onClick={() => onDelete?.(room)}>
-                        <MdDelete size={14} /> Delete
-                      </Button>
-                    )}
-                  </div>
+                <td className={`px-4 py-3 text-center whitespace-nowrap min-w-[240px] align-middle sticky right-0 z-10 transition-colors ${stickyCellBg} ${stickyShadow}`}>
+                  <RoomRowActions
+                    room={room}
+                    dark={dark}
+                    canEdit={canEdit}
+                    canDelete={canDelete}
+                    onView={onView}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                  />
                 </td>
               </tr>
             );

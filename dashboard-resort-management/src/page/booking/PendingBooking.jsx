@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { message, Button } from "antd";
 import { MdSearch, MdCheck, MdClose } from "react-icons/md";
 import { fmtAmt } from "../Payment/paymentHelpers";
 import { request } from "../../util/request";
-import { useCatalogStore, withBranchScope } from "../../store/CatalogStore";
+import { useBranchStore } from "../../store/useBranchStore";
+import { withBranchScope } from "../../util/withBranchScope";
+import { asList } from "../Room/roomHelpers";
 import { useDarkMode } from "../../util/DarkModeContext";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { fmtDateTime } from "../../util/fmtDateTime";
@@ -30,30 +31,56 @@ function BadgeWithDot({ status, dark }) {
 }
 
 const STATUS_BY_TYPE = {
-  checkin: "checked_in",
+  confirm: "confirmed",
   cancel: "cancelled",
 };
 
 const ACTION_LABEL = {
-  checkin: "check in",
-  cancel: "cancel",
-  delete: "delete",
+  confirm: "confirm reservation",
+  cancel: "cancel reservation",
+  delete: "delete booking",
 };
 
 export default function PendingBooking() {
   const dark = useDarkMode();
-  const navigate = useNavigate();
   const [bookings, setBookings] = useState([]);
   const [loading,  setLoading]  = useState(true);
   const [search,   setSearch]   = useState("");
   const [page,     setPage]     = useState(1);
   const [confirm,  setConfirm]  = useState(null);
-  const selectedBranchId = useCatalogStore((s) => s.selectedBranchId);
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
   const load = async () => {
     setLoading(true);
-    const res = await request(withBranchScope("admin/bookings?status=pending", selectedBranchId), "get");
-    if (res?.data) setBookings(res.data.filter(b => b.status === "pending"));
-    setLoading(false);
+    try {
+      let allPending = [];
+      let currentPage = 1;
+      let lastPage = 1;
+
+      do {
+        const url = withBranchScope(
+          `admin/bookings?status=pending&page=${currentPage}&per_page=100`,
+          selectedBranchId,
+        );
+        const res = await request(url, "get");
+        if (res?.errors) break;
+
+        const list = asList(res).filter((b) => b.status === "pending");
+        allPending = [...allPending, ...list];
+
+        lastPage = res?.meta?.last_page ?? res?.last_page ?? 1;
+        currentPage += 1;
+      } while (currentPage <= lastPage && currentPage <= 10);
+
+      if (lastPage > 10) {
+        message.warning("High pending volume: Displaying first 1,000 pending bookings. Please filter by branch.");
+      }
+
+      setBookings(allPending);
+    } catch {
+      message.error("Failed to load pending bookings");
+    } finally {
+      setLoading(false);
+    }
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [selectedBranchId]);
@@ -68,8 +95,8 @@ export default function PendingBooking() {
       if (!res?.errors) message.success("Deleted");
     } else {
       const status = STATUS_BY_TYPE[type];
-      res = await request(`admin/bookings/${booking.id}`, "put", { status });
-      if (!res?.errors) message.success(type === "checkin" ? "Checked in" : `Booking ${status}`);
+      res = await request(`admin/bookings/${booking.id}/status`, "put", { status });
+      if (!res?.errors) message.success(type === "confirm" ? "Reservation confirmed" : `Booking ${status}`);
     }
     if (res?.errors) {
       message.error(res.errors.message ?? res.errors.status?.[0] ?? "Failed");
@@ -77,19 +104,18 @@ export default function PendingBooking() {
       return;
     }
     setConfirm(null);
-    if (type === "checkin") {
-      navigate("/booking/checkin");
-      return;
-    }
     load();
   };
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase();
+    const q = search.toLowerCase().trim();
     return bookings.filter(b =>
-      !q || b.user?.name?.toLowerCase().includes(q) ||
-      b.rooms?.[0]?.room_number?.toLowerCase().includes(q) ||
-      b.check_in?.includes(q) || b.check_out?.includes(q)
+      !q ||
+      b.user?.name?.toLowerCase().includes(q) ||
+      b.rooms?.some(r => String(r.room_number).toLowerCase().includes(q)) ||
+      b.booking_code?.toLowerCase().includes(q) ||
+      b.check_in?.includes(q) ||
+      b.check_out?.includes(q)
     );
   }, [bookings, search]);
 
@@ -115,9 +141,9 @@ export default function PendingBooking() {
     : "px-3 py-1.5 rounded-[8px] border border-[#D9E2EC] text-xs font-semibold hover:bg-[#F5F8FC] disabled:opacity-40 disabled:cursor-not-allowed";
 
   const confirmConfig = {
-    delete:  { title: "Delete Booking",  confirmText: "Yes, Delete",  danger: true,  sub: "This action cannot be undone." },
-    checkin: { title: "Check In Guest",  confirmText: "Yes, Check In", danger: false, sub: "Guest will appear on Check-in Today and Check-out Today." },
-    cancel:  { title: "Cancel Booking",  confirmText: "Yes, Cancel",  danger: true,  sub: null },
+    delete:  { title: "Delete Booking",       confirmText: "Yes, Delete",   danger: true,  sub: "This action cannot be undone." },
+    confirm: { title: "Confirm Reservation", confirmText: "Yes, Confirm", danger: false, sub: "Guest still checks in on arrival via the Check-in desk." },
+    cancel:  { title: "Cancel Booking",      confirmText: "Yes, Cancel",   danger: true,  sub: null },
   };
 
   return (
@@ -155,7 +181,7 @@ export default function PendingBooking() {
             <thead className={thead}>
               <tr>
                 {["No.", "Guest", "Room", "Check-in", "Check-out", "Balance", "Status", "Action"].map(h => (
-                  <th key={h} className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText} ${h === "No." ? "w-12 px-4" : ""} ${h === "Action" ? "text-center" : ""}`}>{h}</th>
+                  <th key={h} className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText} ${h === "No." ? "w-12 px-4" : ""} ${h === "Action" ? "text-center whitespace-nowrap min-w-[210px]" : ""}`}>{h}</th>
                 ))}
               </tr>
             </thead>
@@ -168,25 +194,47 @@ export default function PendingBooking() {
                 <tr key={b.id} className={`transition-colors ${rowHover}`}>
                   <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
                   <td className={`px-6 py-4 text-sm font-medium ${titleCls}`}>{b.user?.name ?? "—"}</td>
-                  <td className={`px-6 py-4 text-sm ${cellText}`}>{b.rooms?.[0]?.room_number ?? "—"}</td>
+                  <td className={`px-6 py-4 text-sm ${cellText}`}>
+                    {b.rooms?.length ? (
+                      <div className="flex flex-wrap gap-1">
+                        {b.rooms.map((r) => (
+                          <span
+                            key={r.id}
+                            className={`inline-block px-1.5 py-0.5 rounded text-xs font-semibold ${
+                              dark ? "bg-gray-700 text-gray-200" : "bg-[#E8EEF5] text-[#102A43]"
+                            }`}
+                          >
+                            {r.room_number}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                   <td className={`px-6 py-4 text-sm ${cellText}`}>{fmtDateTime(b.check_in)}</td>
                   <td className={`px-6 py-4 text-sm ${cellText}`}>{fmtDateTime(b.check_out)}</td>
                   <td className={`px-6 py-4 text-sm font-medium ${Number(b.balance_due ?? 0) > 0.009 ? "text-amber-600" : "text-green-600"}`}>
                     {fmtAmt(b.balance_due)}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap"><BadgeWithDot status={b.status} dark={dark} /></td>
-                  <td className="px-4 py-4">
-                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                      <Button type="button" onClick={() => setConfirm({ booking: b, type: "checkin", loading: false })}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${dark ? "bg-green-900/40 text-green-400 hover:bg-green-900/70" : "bg-green-50 text-green-600 hover:bg-green-100"}`}>
-                        <MdCheck size={14} /> Check-in
+                  <td className="px-4 py-3 text-center whitespace-nowrap min-w-[210px] align-middle">
+                    <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                      <Button
+                        type="button"
+                        onClick={() => setConfirm({ booking: b, type: "confirm", loading: false })}
+                        className={`shrink-0 inline-flex items-center gap-1 !border-0 !shadow-none h-auto py-1 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                          dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-blue-50 text-blue-700 hover:bg-blue-100"
+                        }`}
+                      >
+                        <MdCheck size={14} /> Confirm
                       </Button>
                       <Button onClick={() => setConfirm({ booking: b, type: "cancel", loading: false })}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${dark ? "bg-orange-900/40 text-orange-400 hover:bg-orange-900/70" : "bg-orange-50 text-orange-600 hover:bg-orange-100"}`}>
+                        className={`shrink-0 inline-flex items-center gap-1 !border-0 !shadow-none h-auto py-1 px-2.5 rounded-lg text-xs font-medium transition-colors ${dark ? "bg-orange-900/40 text-orange-400 hover:bg-orange-900/70" : "bg-orange-50 text-orange-600 hover:bg-orange-100"}`}>
                         <MdClose size={14} /> Cancel
                       </Button>
                       {/* <Button onClick={() => setConfirm({ booking: b, type: "delete", loading: false })}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${dark ? "bg-red-900/40 text-red-400 hover:bg-red-900/70" : "bg-red-50 text-red-600 hover:bg-red-100"}`}>
+                        className={`shrink-0 inline-flex items-center gap-1 !border-0 !shadow-none h-auto py-1 px-2.5 rounded-lg text-xs font-medium transition-colors ${dark ? "bg-red-900/40 text-red-400 hover:bg-red-900/70" : "bg-red-50 text-red-600 hover:bg-red-100"}`}>
                         <MdDelete size={14} /> Delete
                       </Button> */}
                     </div>

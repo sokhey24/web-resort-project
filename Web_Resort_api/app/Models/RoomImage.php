@@ -3,7 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Storage;
+use App\Support\MediaDisk;
 
 class RoomImage extends Model
 {
@@ -26,6 +26,6 @@ class RoomImage extends Model
             return null;
         }
 
-        return Storage::disk('public')->url($this->image_path);
+        return MediaDisk::url($this->image_path);
     }
 }

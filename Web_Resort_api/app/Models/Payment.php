@@ -17,9 +17,11 @@ class Payment extends Model
         'khqr_md5', 'qr_payload', 'bakong_hash', 'expires_at',
         'stripe_payment_intent_id', 'card_brand', 'client_request_id',
         'created_by', 'updated_by',
+        'needs_reconciliation', 'reconciliation_reason',
     ];
 
     protected $casts = [
+        'needs_reconciliation' => 'boolean',
         'paid_at'        => 'datetime',
         'refunded_at'    => 'datetime',
         'expires_at'     => 'datetime',
@@ -50,6 +52,12 @@ class Payment extends Model
     public function reference()
     {
         return $this->morphTo();
+    }
+
+    /** Alias for settlement flows (food orders, future payables). */
+    public function payable()
+    {
+        return $this->morphTo(__FUNCTION__, 'reference_type', 'reference_id');
     }
 
     /** Guest who made the payment */

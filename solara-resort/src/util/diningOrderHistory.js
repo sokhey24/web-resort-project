@@ -23,15 +23,19 @@ function writeAll(entries) {
 /**
  * @param {object} order API order or checkout snapshot
  * @param {Array} [cartSnapshot] lines at checkout time
+ * @param {number|string|null} userId authenticated guest user id
  */
-export function appendDiningOrderHistory(order, cartSnapshot = []) {
-  if (!order) return;
+export function appendDiningOrderHistory(order, cartSnapshot = [], userId = null) {
+  if (!order || userId == null || userId === '') return;
 
   const orderCode = order.order_code ?? order.orderCode ?? order.id;
   if (!orderCode) return;
 
+  const uid = Number(userId);
+
   const entry = {
     id: order.id ?? null,
+    userId: uid,
     orderCode: String(orderCode),
     status: order.status ?? 'pending',
     total: Number(order.total ?? 0),
@@ -48,12 +52,28 @@ export function appendDiningOrderHistory(order, cartSnapshot = []) {
     source: 'local',
   };
 
-  const existing = readAll().filter((row) => row.orderCode !== entry.orderCode);
+  const existing = readAll().filter(
+    (row) => row.orderCode !== entry.orderCode || Number(row.userId) !== uid
+  );
   writeAll([entry, ...existing]);
 }
 
-export function getDiningOrderHistory() {
-  return readAll();
+/** @param {number|string|null} currentUserId */
+export function getDiningOrderHistory(currentUserId) {
+  if (currentUserId == null || currentUserId === '') {
+    return [];
+  }
+  const uid = Number(currentUserId);
+  if (!Number.isFinite(uid)) {
+    return [];
+  }
+
+  return readAll().filter((entry) => {
+    if (entry.userId == null) {
+      return false;
+    }
+    return Number(entry.userId) === uid;
+  });
 }
 
 export function clearDiningOrderHistory() {

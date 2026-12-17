@@ -1,33 +1,51 @@
 import React, { useState, useCallback, useMemo } from 'react';
+import { useHashScroll } from '../../hooks/useHashScroll.js';
 import { HeroSection } from '../../components/ui/HeroSection.jsx';
 import { Button } from '../../components/ui/Button.jsx';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { MARKETING_IMAGES } from '../../constants/marketingImages.js';
 import { EmptyState } from '../../components/ui/EmptyState.jsx';
 import { useApp } from '../../context/AppContext.jsx';
-import { SERVICES_FIXTURE, SANCTUARY_FIXTURE } from '../../data/servicesData.js';
 import { useWebsiteContent } from '../../hooks/useWebsiteContent.js';
-import { pickMarketingList } from '../../util/marketingContent.js';
+import { useBranches } from '../../hooks/useCatalog.js';
+import { resolveLiveMarketingList } from '../../util/marketingContent.js';
 import { ServiceList } from '../../components/services/ServiceList.jsx';
+import { ServiceRowSkeleton } from '../../components/services/ServiceRowSkeleton.jsx';
 import { ServiceInquiryModal } from '../../components/services/ServiceInquiryModal.jsx';
+import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import ROUTES from '../../config/routes.js';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+import { resolveActivityImage } from '../../util/media.js';
+import { BOOKING_AUTH_GATE } from '../../util/customerAuthOptions.js';
 
 export const ServicesPage = () => {
+  const location = useLocation();
   const navigate = useNavigate();
-  const { t, localize, user, currency } = useApp();
+  const { t, localize, user, currency, ensureCustomerAuthenticated } = useApp();
 
   const [selectedService, setSelectedService] = useState(null);
-  const { services: cmsServices, loading: cmsLoading } = useWebsiteContent();
+  const { services: cmsServices, loading: cmsLoading, error: cmsError, reload: reloadCms } =
+    useWebsiteContent();
+  const { branches } = useBranches({ per_page: 50 });
 
-  const services = useMemo(
-    () => pickMarketingList(cmsServices, cmsLoading, SERVICES_FIXTURE),
+  const { items: services, loading: catalogLoading, isEmpty: catalogEmpty } = useMemo(
+    () => resolveLiveMarketingList(cmsServices, cmsLoading),
     [cmsServices, cmsLoading]
   );
-  const showEmpty = services.length === 0;
+
+  const sanctuaries = useMemo(
+    () =>
+      branches.map((b) => ({
+        id: b.id,
+        name: b.name,
+        name_km: b.name_km ?? b.nameKm,
+      })),
+    [branches]
+  );
 
   const localizedSanctuaries = useMemo(
-    () => SANCTUARY_FIXTURE.map((s) => (localize ? localize(s) : s)),
-    [localize]
+    () => sanctuaries.map((s) => (localize ? localize(s) : s)),
+    [sanctuaries, localize]
   );
 
   const selectedDisplay = selectedService
@@ -42,9 +60,34 @@ export const ServicesPage = () => {
     setSelectedService(null);
   }, []);
 
-  const scrollToServices = () => {
-    document.getElementById('services-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
+  const scrollToServices = useHashScroll(['services-catalog']);
+
+  const goToBooking = useCallback(() => {
+    if (
+      !ensureCustomerAuthenticated({
+        ...BOOKING_AUTH_GATE,
+        returnPath: ROUTES.booking,
+      })
+    ) {
+      return;
+    }
+    navigate(ROUTES.booking);
+  }, [ensureCustomerAuthenticated, navigate]);
+
+  const servicesOgImage = useMemo(() => {
+    const fromCatalog = services.find((s) => s.image)?.image;
+    return resolveActivityImage(fromCatalog || MARKETING_IMAGES.spa);
+  }, [services]);
+
+  useDocumentMeta({
+    title: t('services.pageTitle', 'Celestial Lotus Spa & Sanctuary Services'),
+    description: t(
+      'services.pageSubtitle',
+      'Every detail curated for quiet restoration, bespoke culinary discovery, and uncompromising personal attention.'
+    ),
+    canonicalPath: `${ROUTES.services}${location.search}`,
+    ogImage: servicesOgImage || undefined,
+  });
 
   const listLabels = useMemo(
     () => ({
@@ -91,7 +134,20 @@ export const ServicesPage = () => {
           </p>
         </section>
 
-        {showEmpty ? (
+        {cmsError ? (
+          <ErrorState
+            title={t('services.loadError', 'Unable to load services')}
+            message={cmsError}
+            onRetry={reloadCms}
+            retryText={t('common.tryAgain', 'Try Again')}
+          />
+        ) : catalogLoading ? (
+          <div id="services-catalog" className="space-y-0 scroll-mt-24">
+            {[1, 2, 3].map((n) => (
+              <ServiceRowSkeleton key={`service-skeleton-${n}`} />
+            ))}
+          </div>
+        ) : catalogEmpty ? (
           <EmptyState
             title={t('services.emptyTitle', 'No Services Available')}
             description={t(
@@ -102,19 +158,19 @@ export const ServicesPage = () => {
             onAction={() => navigate(ROUTES.resorts)}
           />
         ) : (
-          <div id="services-catalog">
+          <div id="services-catalog" className="scroll-mt-24">
             <ServiceList
               services={services}
               localize={localize}
               currency={currency}
               labels={listLabels}
               onInquire={openInquiryModal}
-              onBookRoom={() => navigate(ROUTES.booking)}
+              onBookRoom={goToBooking}
             />
           </div>
         )}
 
-        {!showEmpty && (
+        {!catalogLoading && !catalogEmpty && !cmsError && (
           <>
             <section
               className="rounded-[var(--radius-card)] border border-gold/25 bg-gradient-to-br from-surface via-surface to-gold/5 p-8 sm:p-12 text-center space-y-4"
@@ -160,7 +216,7 @@ export const ServicesPage = () => {
                 size="sm"
                 type="button"
                 className="w-full lg:w-auto shrink-0"
-                onClick={() => navigate(ROUTES.booking)}
+                onClick={goToBooking}
               >
                 {t('services.bookPerks', 'Reserve Room with Privileges')}
               </Button>
@@ -173,7 +229,7 @@ export const ServicesPage = () => {
         isOpen={Boolean(selectedService)}
         service={selectedService}
         display={selectedDisplay}
-        sanctuaries={localizedSanctuaries}
+        sanctuaries={localizedSanctuaries.length > 0 ? localizedSanctuaries : sanctuaries}
         t={t}
         user={user}
         onClose={closeInquiryModal}

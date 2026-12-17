@@ -8,6 +8,9 @@ use Illuminate\Http\JsonResponse;
 /**
  * Thrown when selected rooms cannot be booked for the requested stay window.
  * Response includes safe availability metadata only (no guest or booking identifiers).
+ *
+ * Pre-flight checks (quotes) answer 422; a conflict found while allocating inventory
+ * (lost the race against another guest) answers 409 Conflict.
  */
 class RoomUnavailableException extends \RuntimeException implements Responsable
 {
@@ -17,6 +20,7 @@ class RoomUnavailableException extends \RuntimeException implements Responsable
     public function __construct(
         string $message,
         public readonly array $unavailableRooms,
+        public readonly int $status = 422,
     ) {
         parent::__construct($message);
     }
@@ -31,6 +35,6 @@ class RoomUnavailableException extends \RuntimeException implements Responsable
             'availability' => [
                 'unavailable_rooms' => $this->unavailableRooms,
             ],
-        ], 422);
+        ], $this->status);
     }
 }

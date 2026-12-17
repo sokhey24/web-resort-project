@@ -8,8 +8,8 @@ use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use App\Support\MediaDisk;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 class ResortService
 {
@@ -27,10 +27,10 @@ class ResortService
     public function create(array $data): Resort
     {
         if (isset($data['logo']) && is_object($data['logo'])) {
-            $data['logo'] = $data['logo']->store('resorts/logos', 'public');
+            $data['logo'] = $data['logo']->store('resorts/logos', MediaDisk::DISK);
         }
         if (isset($data['cover_image']) && is_object($data['cover_image'])) {
-            $data['cover_image'] = $data['cover_image']->store('resorts/covers', 'public');
+            $data['cover_image'] = $data['cover_image']->store('resorts/covers', MediaDisk::DISK);
         }
 
         return Resort::create($data);
@@ -40,15 +40,15 @@ class ResortService
     {
         if (isset($data['logo']) && is_object($data['logo'])) {
             if ($resort->logo) {
-                Storage::disk('public')->delete($resort->logo);
+                MediaDisk::delete($resort->logo);
             }
-            $data['logo'] = $data['logo']->store('resorts/logos', 'public');
+            $data['logo'] = $data['logo']->store('resorts/logos', MediaDisk::DISK);
         }
         if (isset($data['cover_image']) && is_object($data['cover_image'])) {
             if ($resort->cover_image) {
-                Storage::disk('public')->delete($resort->cover_image);
+                MediaDisk::delete($resort->cover_image);
             }
-            $data['cover_image'] = $data['cover_image']->store('resorts/covers', 'public');
+            $data['cover_image'] = $data['cover_image']->store('resorts/covers', MediaDisk::DISK);
         }
 
         $resort->update($data);
@@ -59,10 +59,10 @@ class ResortService
     public function delete(Resort $resort): void
     {
         if ($resort->logo) {
-            Storage::disk('public')->delete($resort->logo);
+            MediaDisk::delete($resort->logo);
         }
         if ($resort->cover_image) {
-            Storage::disk('public')->delete($resort->cover_image);
+            MediaDisk::delete($resort->cover_image);
         }
 
         $resort->delete();
@@ -248,11 +248,37 @@ class ResortService
     protected function formatResortRow(Resort $resort, array $metrics): array
     {
         $row = $resort->toArray();
-        $row['logo_url'] = $resort->logo ? Storage::disk('public')->url($resort->logo) : null;
+        $row['logo_url'] = $resort->logo ? MediaDisk::url($resort->logo) : null;
         $row['cover_image_url'] = $resort->cover_image
-            ? Storage::disk('public')->url($resort->cover_image)
+            ? MediaDisk::url($resort->cover_image)
             : null;
 
         return array_merge($row, $metrics);
+    }
+
+    /**
+     * Lowest nightly rate across the brand's active-branch room catalog (same rules as guest discovery).
+     */
+    public function catalogMetricsFor(Resort $resort): array
+    {
+        $activeBranchIds = $resort->relationLoaded('branches')
+            ? $resort->branches->where('status', 'active')->pluck('id')->all()
+            : $resort->branches()->where('status', 'active')->pluck('id')->all();
+
+        $query = Room::query()
+            ->with('roomType')
+            ->where('resort_id', $resort->id);
+
+        if ($activeBranchIds !== []) {
+            $query->where(function (Builder $q) use ($activeBranchIds) {
+                $q->whereIn('branch_id', $activeBranchIds)
+                    ->orWhereNull('branch_id');
+            });
+        }
+
+        $rooms = $query->get();
+        $available = $rooms->where('status', 'available');
+
+        return $this->lowestNightlyRate($available->isNotEmpty() ? $available : $rooms);
     }
 }

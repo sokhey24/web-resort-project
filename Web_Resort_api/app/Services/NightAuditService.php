@@ -10,6 +10,7 @@ use App\Models\DomainTaskDedupe;
 use App\Models\FolioCharge;
 use App\Models\Room;
 use App\Models\User;
+use App\Support\ResortCalendar;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -149,6 +150,10 @@ class NightAuditService
     protected function computeMetrics(Branch $branch, Carbon $operationalDate): array
     {
         $date = $operationalDate->toDateString();
+        [$dayStartUtc, $dayEndUtc] = ResortCalendar::dayHalfOpenIntervalUtc(
+            $date,
+            $this->operationalTimezone()
+        );
         $currency = (string) config('night_audit.currency', 'USD');
 
         $roomsQuery = Room::query()->where('branch_id', $branch->id);
@@ -158,8 +163,8 @@ class NightAuditService
 
         $stayRows = Booking::query()
             ->whereIn('bookings.status', self::REVENUE_STATUSES)
-            ->whereDate('bookings.check_in', '<=', $date)
-            ->whereDate('bookings.check_out', '>', $date)
+            ->where('bookings.check_in', '<', $dayEndUtc)
+            ->where('bookings.check_out', '>', $dayStartUtc)
             ->whereHas('rooms', fn ($r) => $r->where('branch_id', $branch->id))
             ->join('booking_rooms', 'booking_rooms.booking_id', '=', 'bookings.id')
             ->join('rooms', 'rooms.id', '=', 'booking_rooms.room_id')
@@ -229,13 +234,15 @@ class NightAuditService
 
         $arrivals = (int) Booking::query()
             ->whereIn('status', array_merge(self::REVENUE_STATUSES, ['pending', 'confirmed']))
-            ->whereDate('check_in', $date)
+            ->where('check_in', '>=', $dayStartUtc)
+            ->where('check_in', '<', $dayEndUtc)
             ->whereHas('rooms', fn ($r) => $r->where('branch_id', $branch->id))
             ->count();
 
         $departures = (int) Booking::query()
             ->whereIn('status', ['checked_out', 'completed', 'checked_in'])
-            ->whereDate('check_out', $date)
+            ->where('check_out', '>=', $dayStartUtc)
+            ->where('check_out', '<', $dayEndUtc)
             ->whereHas('rooms', fn ($r) => $r->where('branch_id', $branch->id))
             ->count();
 
@@ -274,13 +281,18 @@ class NightAuditService
         }
 
         $date = $operationalDate->toDateString();
+        [$dayStartUtc, $dayEndUtc] = ResortCalendar::dayHalfOpenIntervalUtc(
+            $date,
+            $this->operationalTimezone()
+        );
         $actor = $this->auditActor($actor);
         $processed = 0;
 
         $candidates = Booking::query()
             ->whereIn('status', ['pending', 'confirmed'])
             ->whereNull('checked_in_at')
-            ->whereDate('check_in', $date)
+            ->where('check_in', '>=', $dayStartUtc)
+            ->where('check_in', '<', $dayEndUtc)
             ->whereHas('rooms', fn ($r) => $r->where('branch_id', $branch->id))
             ->get();
 

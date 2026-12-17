@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ContactInquiry extends Model
 {
@@ -16,6 +17,7 @@ class ContactInquiry extends Model
         'guest_email',
         'guest_phone',
         'resort_name',
+        'branch_id',
         'subject',
         'message',
         'status',
@@ -24,5 +26,10 @@ class ContactInquiry extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class);
     }
 }

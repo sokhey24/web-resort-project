@@ -3,5 +3,10 @@ dist
 .env
 .env.local
 .env.production
+.env.*.local
 .cursor
 .settings.json
+coverage/
+.DS_Store
+Thumbs.db
+*.zip

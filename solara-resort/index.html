@@ -3,45 +3,258 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="google" content="notranslate" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="index, follow" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' https://js.stripe.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: http://localhost:* http://127.0.0.1:* http://192.168.1.7:* https:; media-src 'self' data: blob: http://localhost:* http://127.0.0.1:* http://192.168.1.7:* https:; connect-src 'self' http://localhost:* http://127.0.0.1:* http://192.168.1.7:* ws://localhost:* ws://127.0.0.1:* ws://192.168.1.7:* http: ws: https: https://*.solararesort.com https://*.solararesorts.com https://api.stripe.com https://*.r2.dev https://*.r2.cloudflarestorage.com wss://localhost:* wss://127.0.0.1:*; frame-src 'self' https://js.stripe.com https://hooks.stripe.com https://*.stripe.com; object-src 'none'; base-uri 'self';"
+    />
     <title>Solara Luxury Resort & Spa</title>
     <meta name="description" content="Experience world-class luxury, beachfront retreats, fine dining, and seamless reservations at Solara Resort." />
     <meta property="og:title" content="Solara Luxury Resort & Spa" />
     <meta property="og:description" content="Experience world-class luxury, beachfront retreats, fine dining, and seamless reservations at Solara Resort." />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://solararesort.com/" />
+    <meta property="og:site_name" content="Solara Luxury Resort &amp; Spa" />
+    <meta property="og:image" content="https://solararesort.com/images/placeholders/sanctuary-default.jpg" />
+    <meta property="og:image:alt" content="Solara Luxury Resort &amp; Spa — beachfront sanctuary" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" href="/favicon.ico" sizes="any" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <meta name="theme-color" content="#0f1419" />
+    <meta name="twitter:title" content="Solara Luxury Resort &amp; Spa" />
+    <meta name="twitter:description" content="Experience world-class luxury, beachfront retreats, fine dining, and seamless reservations at Solara Resort." />
+    <meta name="twitter:image" content="https://solararesort.com/images/placeholders/sanctuary-default.jpg" />
+    <link rel="icon" href="data:," />
+    <meta name="theme-color" content="#0a0e17" />
+    <style>
+      :root,
+      [data-theme="dark"] {
+        --splash-bg: #0a0e17;
+        --splash-text: #f8fafc;
+        --splash-muted: #8493ad;
+        --splash-gold: #c89b4f;
+        --splash-gold-dim: rgba(200, 155, 79, 0.28);
+      }
+      [data-theme="light"] {
+        --splash-bg: #f8f6f0;
+        --splash-text: #1a2233;
+        --splash-muted: #748094;
+        --splash-gold: #a67b2e;
+        --splash-gold-dim: rgba(166, 123, 46, 0.26);
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background-color: var(--splash-bg);
+      }
+      #app-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1.25rem;
+        background-color: var(--splash-bg);
+        color: var(--splash-text);
+        font-family: 'Poppins', 'Kantumruy Pro', system-ui, sans-serif;
+        transition: opacity 0.22s ease;
+      }
+      #app-splash.app-splash--hide {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #app-splash .app-splash-brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.65rem;
+        text-align: center;
+      }
+      #app-splash .app-splash-logo {
+        width: 56px;
+        height: 56px;
+        object-fit: cover;
+        border-radius: 9999px;
+      }
+      #app-splash .app-splash-name {
+        margin: 0;
+        font-family: 'Playfair Display', Georgia, serif;
+        font-size: 1.35rem;
+        font-weight: 600;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+      }
+      #app-splash .app-splash-tagline {
+        margin: 0;
+        font-size: 0.62rem;
+        letter-spacing: 0.28em;
+        text-transform: uppercase;
+        color: var(--splash-gold);
+      }
+      #app-splash .app-splash-spinner {
+        position: relative;
+        width: 3.5rem;
+        height: 3.5rem;
+      }
+      #app-splash .app-splash-spinner svg {
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        animation: app-splash-spin 1.4s linear infinite;
+      }
+      #app-splash .app-splash-spinner svg.inner {
+        inset: 0.35rem;
+        animation-duration: 1s;
+      }
+      #app-splash .app-splash-spinner .ring {
+        fill: none;
+        stroke-linecap: round;
+      }
+      #app-splash .app-splash-spinner .outer-ring {
+        stroke: var(--splash-gold-dim);
+        stroke-width: 2;
+        stroke-dasharray: 36 114;
+      }
+      #app-splash .app-splash-spinner .inner-ring {
+        stroke: var(--splash-gold);
+        stroke-width: 2.5;
+        stroke-dasharray: 28 72;
+      }
+      #app-splash .app-splash-status {
+        margin: 0;
+        max-width: 18rem;
+        padding: 0 1.5rem;
+        font-size: 0.875rem;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+        text-align: center;
+        color: var(--splash-muted);
+      }
+      @keyframes app-splash-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #app-splash .app-splash-spinner svg {
+          animation: none;
+        }
+      }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Kantumruy+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
     <script>
       (function () {
+        var root = document.documentElement;
         try {
           var theme = 'dark';
+          var lang = 'en';
           var raw = localStorage.getItem('solara_prefs');
           if (raw) {
             var prefs = JSON.parse(raw);
             if (prefs.theme === 'light' || prefs.theme === 'dark') theme = prefs.theme;
+            if (prefs.lang === 'km' || prefs.lang === 'en') lang = prefs.lang;
           }
-          document.documentElement.setAttribute('data-theme', theme);
+          root.setAttribute('data-theme', theme);
+          root.setAttribute('lang', lang);
+          root.setAttribute('translate', 'no');
           if (theme === 'dark') {
-            document.documentElement.classList.add('dark');
+            root.classList.add('dark');
           } else {
-            document.documentElement.classList.remove('dark');
+            root.classList.remove('dark');
+          }
+          var themeColor = document.querySelector('meta[name="theme-color"]');
+          if (themeColor) {
+            themeColor.setAttribute('content', theme === 'light' ? '#f8f6f0' : '#0a0e17');
           }
         } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'dark');
-          document.documentElement.classList.add('dark');
+          root.setAttribute('data-theme', 'dark');
+          root.setAttribute('lang', 'en');
+          root.classList.add('dark');
         }
+
+        function resetDocumentScrollX() {
+          if (typeof window === 'undefined') return;
+          if (window.scrollX !== 0) {
+            window.scrollTo({ left: 0, top: window.scrollY, behavior: 'instant' });
+          }
+        }
+
+        resetDocumentScrollX();
+        window.addEventListener('pageshow', function (event) {
+          if (event.persisted) resetDocumentScrollX();
+        });
       })();
     </script>
   </head>
   <body class="notranslate bg-bg text-text antialiased min-h-screen selection:bg-gold/30 selection:text-gold-light">
+    <div
+      id="app-splash"
+      role="status"
+      aria-live="polite"
+      aria-label="Loading Solara Luxury Resort and Spa"
+    >
+      <div class="app-splash-brand">
+        <img
+          class="app-splash-logo"
+          alt=""
+          width="56"
+          height="56"
+          decoding="async"
+          hidden
+        />
+        <p class="app-splash-name">Solara</p>
+        <p class="app-splash-tagline">Resort &amp; Spa</p>
+      </div>
+      <div class="app-splash-spinner" aria-hidden="true">
+        <svg class="outer" viewBox="0 0 56 56">
+          <circle class="ring outer-ring" cx="28" cy="28" r="24"></circle>
+        </svg>
+        <svg class="inner" viewBox="0 0 40 40">
+          <circle class="ring inner-ring" cx="20" cy="20" r="16"></circle>
+        </svg>
+      </div>
+      <p class="app-splash-status">Preparing your sanctuary…</p>
+    </div>
     <div id="root"></div>
+    <script>
+      (function () {
+        var api = "%VITE_API_URL%";
+        if (!api || api.indexOf("%") === 0) api = "http://localhost:8000/api";
+        api = api.replace(/\/$/, "");
+
+        function applyMark(logo, name) {
+          if (logo) {
+            var splashLogo = document.querySelector("#app-splash .app-splash-logo");
+            if (splashLogo) {
+              splashLogo.src = logo;
+              splashLogo.hidden = false;
+            }
+            document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]').forEach(function (link) {
+              link.href = logo;
+            });
+          }
+          if (name) {
+            var splashName = document.querySelector("#app-splash .app-splash-name");
+            if (splashName) splashName.textContent = name;
+            document.title = name;
+          }
+        }
+
+        fetch(api + "/settings/general", { headers: { Accept: "application/json" } })
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (body) {
+            if (!body) return;
+            var row = body.data || body;
+            var logo = typeof row.logo_url === "string" ? row.logo_url.trim() : "";
+            var name = typeof row.resort_name === "string" ? row.resort_name.trim() : "";
+            applyMark(logo, name);
+          })
+          .catch(function () {});
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

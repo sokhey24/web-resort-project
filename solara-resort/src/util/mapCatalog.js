@@ -4,6 +4,20 @@ import { MARKETING_IMAGES } from '../constants/marketingImages.js';
 /** Neutral placeholder when the API omits media (not a catalogue fixture). */
 export const CATALOG_IMAGE_PLACEHOLDER = null;
 
+function mediaVersionTag(row) {
+  if (!row?.updated_at) return '';
+  const ts = new Date(row.updated_at).getTime();
+  return Number.isFinite(ts) ? String(ts) : '';
+}
+
+/** Bust browser/CDN caches when the branch row changes but the storage path stays the same. */
+export function withMediaCacheBuster(url, versionTag) {
+  if (!url) return null;
+  if (!versionTag) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}v=${versionTag}`;
+}
+
 function facilityNames(facilities) {
   if (!Array.isArray(facilities)) return [];
   return facilities.map((f) => f?.name).filter(Boolean);
@@ -44,17 +58,19 @@ function defaultBranchAmenities(row) {
 }
 
 function roomDisplayName(room) {
-  const typeName = room?.room_type?.name || room?.roomType?.name || 'Room';
-  const num = room?.room_number;
-  return num ? `${typeName} · ${num}` : typeName;
+  const typeName = String(room?.room_type?.name || room?.roomType?.name || '').trim();
+  const num = room?.room_number ?? room?.roomNumber;
+  if (typeName && num) return `${typeName} · Room ${num}`;
+  if (num) return `Room ${num}`;
+  return typeName;
 }
 
 function primaryRoomImage(room) {
   const images = room?.images || [];
   const primary = images.find((img) => img.is_primary) || images[0];
   return (
-    resolveStorageUrl(primary?.image_path) ||
     resolveStorageUrl(primary?.url) ||
+    resolveStorageUrl(primary?.image_path) ||
     CATALOG_IMAGE_PLACEHOLDER
   );
 }
@@ -62,7 +78,7 @@ function primaryRoomImage(room) {
 function roomGallery(room) {
   const images = room?.images || [];
   return images
-    .map((img) => resolveStorageUrl(img.image_path) || resolveStorageUrl(img.url))
+    .map((img) => resolveStorageUrl(img.url) || resolveStorageUrl(img.image_path))
     .filter(Boolean);
 }
 
@@ -74,8 +90,8 @@ export function mapBranchFromApi(row) {
   const startingPrice = Number(row.price_from ?? 0);
   const startingPriceOriginal = Number(row.price_from_original ?? startingPrice);
   const startingPriceDiscountPercent = Number(row.price_from_discount_percent ?? 0);
-  const rating = Number(row.rating ?? row.stars ?? 4.9);
-  const reviewsCount = Number(row.review_count ?? 28);
+  const rating = Number(row.rating ?? row.stars ?? 0);
+  const reviewsCount = Number(row.review_count ?? row.reviews_count ?? 0);
   const facilities = facilityNames(row.facilities);
   const branchAmenities = Array.isArray(row.amenities)
     ? row.amenities.map((a) => String(a).trim()).filter(Boolean)
@@ -87,11 +103,20 @@ export function mapBranchFromApi(row) {
         ? facilities
         : defaultBranchAmenities(row);
 
+  const versionTag = mediaVersionTag(row);
+  const rawListCover =
+    resolveStorageUrl(row.cover_image_url) ||
+    resolveStorageUrl(row.cover_image) ||
+    resolveStorageUrl(brand.cover_image) ||
+    null;
+  const listedCover = withMediaCacheBuster(rawListCover, versionTag) || rawListCover;
+  const featuredImage = listedCover || defaultBranchImage(row);
+
   return {
     id: row.id,
     branchId: row.id,
     catalogKind: 'branch',
-    detailPath: `/branches/${row.slug ?? row.id}`,
+    detailPath: `/facilities/${row.slug || row.id}`,
     slug: row.slug,
     name: row.name,
     name_km: row.name_km || '',
@@ -108,11 +133,7 @@ export function mapBranchFromApi(row) {
     contactEmail: row.email || brand.central_email || brand.email,
     checkinTime: row.checkin_time || '14:00',
     checkoutTime: row.checkout_time || '12:00',
-    featuredImage:
-      resolveStorageUrl(row.cover_image_url) ||
-      resolveStorageUrl(row.cover_image) ||
-      resolveStorageUrl(brand.cover_image) ||
-      defaultBranchImage(row),
+    featuredImage,
     logoUrl: resolveStorageUrl(brand.logo_url) || resolveStorageUrl(brand.logo),
     startingPrice,
     startingPriceOriginal,
@@ -129,9 +150,23 @@ export function mapBranchFromApi(row) {
     brandName: brand.brand_name || brand.name || 'Solara Resort & Spa',
     latitude: row.latitude,
     longitude: row.longitude,
+    regionGroup: row.region_group || 'coastal',
+    googleMapsUrl: row.google_maps_url || '',
+    arrivalGuide: row.arrival_guide || '',
+    arrivalGuideKm: row.arrival_guide_km || '',
+    displayOrder: Number(row.display_order ?? 0),
     resortId: row.resort_id ?? brand.id,
     roomsCount: Number(row.rooms_count ?? 0),
     availableRoomsCount: Number(row.available_rooms_count ?? 0),
+    hasDining: row.has_dining === true,
+    diningCount: Number(row.dining_count ?? 0),
+    diningShowcaseEnabled: row.dining_showcase_enabled !== false,
+    diningShowcaseConfig:
+      row.dining_showcase_config && typeof row.dining_showcase_config === 'object'
+        ? row.dining_showcase_config
+        : null,
+    dining_showcase_enabled: row.dining_showcase_enabled,
+    dining_showcase_config: row.dining_showcase_config ?? null,
     raw: row,
   };
 }
@@ -140,12 +175,41 @@ export function mapBranchDetailFromApi(data) {
   const base = mapBranchFromApi(data);
   if (!base) return null;
 
-  const gallery = [base.featuredImage, base.logoUrl].filter(
-    (url, idx, arr) => url && arr.indexOf(url) === idx
+  const versionTag = mediaVersionTag(data);
+  const galleryFromApi = Array.isArray(data.gallery_image_urls)
+  ? data.gallery_image_urls
+      .map((url) => withMediaCacheBuster(resolveStorageUrl(url), versionTag))
+      .filter(Boolean)
+  : [];
+
+  const rawCoverUrl = resolveStorageUrl(data.cover_image_url) || null;
+  const featuredImage =
+    withMediaCacheBuster(rawCoverUrl, versionTag) || rawCoverUrl || base.featuredImage;
+
+  const rawHeroVideo =
+    resolveStorageUrl(data.hero_video_url) || data.hero_video_url || null;
+  const heroVideoUrl = withMediaCacheBuster(rawHeroVideo, versionTag) || rawHeroVideo;
+  const heroMediaType =
+    data.hero_media_type === 'video' && data.hero_video_url ? 'video' : 'image';
+
+  const backgroundStill = withMediaCacheBuster(
+    resolveStorageUrl(data.background_image_url),
+    versionTag
   );
+  const logoStill = withMediaCacheBuster(base.logoUrl, versionTag) || base.logoUrl;
+
+  const gallery = [
+    ...galleryFromApi,
+    backgroundStill,
+    featuredImage,
+    logoStill,
+  ].filter((url, idx, arr) => url && arr.indexOf(url) === idx);
 
   return {
     ...base,
+    featuredImage,
+    heroMediaType,
+    heroVideoUrl,
     gallery,
     facilities: facilityNames(data.facilities),
   };
@@ -271,51 +335,75 @@ export function mapResortDetailFromApi(data, galleryPhotos = []) {
   };
 }
 
+/** Guest catalogue room normalizer — preserves per-room tax/service override metadata. */
+export function normalizeRoom(room) {
+  return mapRoomFromApi(room);
+}
+
 export function mapRoomFromApi(room) {
   if (!room) return null;
 
   const type = room.room_type || room.roomType || {};
   const resort = room.resort || {};
-  const listPricePerNight = Number(room.price_per_night ?? type.base_price ?? 0);
+  const branch = room.branch || {};
+  const listPricePerNight = Number(
+    room.effective_price_per_night ??
+      room.price_per_night ??
+      type.base_price ??
+      0
+  );
   const pricePerNight = Number(
     room.discounted_price_per_night ??
-      room.price_per_night ??
-      type.discounted_base_price ??
-      listPricePerNight
+      (listPricePerNight > 0 ? listPricePerNight : 0)
   );
-  const discountPercent = Number(room.effective_discount_percent ?? 0);
+  const discountPercent = Number(room.effective_discount_percent ?? type.discount_percent ?? 0);
   const hasDiscount =
     discountPercent > 0 &&
     listPricePerNight > 0 &&
     pricePerNight < listPricePerNight - 0.001;
   const sizeSqm = Number(type.size_sqm ?? 0);
-  const maxOccupancy = Number(type.max_occupancy ?? 2);
+  const maxOccupancyRaw = type.max_occupancy ?? type.maxOccupancy;
+  const maxOccupancy =
+    maxOccupancyRaw != null && Number(maxOccupancyRaw) > 0 ? Number(maxOccupancyRaw) : 0;
+  const bedCountRaw = type.bed_count ?? type.bedCount;
+  const showTotalBed =
+    bedCountRaw != null && Number(bedCountRaw) > 0 ? Number(bedCountRaw) : null;
 
   const roomTypeId = type.id ?? room.room_type_id ?? null;
+  const typeName = String(type.name || '').trim();
+  const viewRaw = room.view != null ? String(room.view).trim() : '';
+  const bedTypeRaw = type.bed_type != null ? String(type.bed_type).trim() : '';
 
   const mapped = {
     id: room.id,
-    branchId: room.branch_id ?? room.branch?.id ?? null,
+    branchId: room.branch_id ?? branch.id ?? null,
+    branchName: branch.name || '',
+    branchName_km: branch.name_km || '',
+    branchCity: branch.city || '',
     resortId: room.resort_id ?? resort.id,
     roomTypeId: roomTypeId != null ? Number(roomTypeId) : null,
     resortName: resort.name || '',
     name: roomDisplayName(room),
-    type: type.name || 'Room',
-    description: type.description || room.notes || '',
+    roomNumber: room.room_number ?? room.roomNumber ?? '',
+    type: typeName,
+    description: (type.description || room.notes || '').trim(),
     featuredImage: primaryRoomImage(room),
     gallery: roomGallery(room),
     pricePerNight,
     listPricePerNight,
     discountPercent,
+    tax_rate: room.tax_rate != null ? Number(room.tax_rate) : null,
+    service_charge_rate: room.service_charge_rate != null ? Number(room.service_charge_rate) : null,
     hasDiscount,
     capacity: {
       adults: maxOccupancy,
       children: 0,
     },
-    bedType: type.bed_type || '—',
+    bedType: bedTypeRaw,
+    showTotalBed,
     sizeSqm,
-    view: room.view || '—',
-    amenities: Array.isArray(type.amenities) ? type.amenities : [],
+    view: viewRaw,
+    amenities: Array.isArray(type.amenities) ? type.amenities.filter(Boolean) : [],
     /** Operational room status from PMS — not stay availability for arbitrary dates. */
     operationalStatus: room.status,
     stayAvailable: room.stay_available,

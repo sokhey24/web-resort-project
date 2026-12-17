@@ -71,6 +71,144 @@ class RestaurantMenuCatalogTest extends TestCase
         $this->assertCount(1, $ids);
     }
 
+    public function test_customer_food_categories_scope_to_branch_and_skip_empty_tabs(): void
+    {
+        $otherBranch = Branch::create([
+            'resort_id' => $this->resort->id,
+            'name' => 'Sister Branch',
+            'address' => 'Other',
+            'status' => 'active',
+        ]);
+
+        $sharedCategory = FoodCategory::create([
+            'resort_id' => $this->resort->id,
+            'branch_id' => null,
+            'name' => 'Resort Wide',
+            'status' => 'active',
+        ]);
+
+        $otherBranchCategory = FoodCategory::create([
+            'resort_id' => $this->resort->id,
+            'branch_id' => $otherBranch->id,
+            'name' => 'Sister Mains',
+            'status' => 'active',
+        ]);
+
+        $emptyCategory = FoodCategory::create([
+            'resort_id' => $this->resort->id,
+            'branch_id' => $this->branch->id,
+            'name' => 'Empty Tab',
+            'status' => 'active',
+        ]);
+
+        MenuItem::create([
+            'food_category_id' => $this->category->id,
+            'name' => 'Branch Dish',
+            'price' => 12,
+            'is_available' => true,
+            'status' => 'active',
+        ]);
+
+        MenuItem::create([
+            'food_category_id' => $sharedCategory->id,
+            'name' => 'Shared Dish',
+            'price' => 9,
+            'is_available' => true,
+            'status' => 'active',
+        ]);
+
+        MenuItem::create([
+            'food_category_id' => $otherBranchCategory->id,
+            'name' => 'Other Branch Dish',
+            'price' => 20,
+            'is_available' => true,
+            'status' => 'active',
+        ]);
+
+        $response = $this->getJson('/api/customer/food-categories?branch_id='.$this->branch->id);
+
+        $response->assertOk();
+        $names = collect($response->json())->pluck('name')->all();
+
+        $this->assertContains('Mains', $names);
+        $this->assertNotContains('Resort Wide', $names);
+        $this->assertNotContains('Sister Mains', $names);
+        $this->assertNotContains('Empty Tab', $names);
+
+        $legacy = $this->getJson('/api/customer/food-categories?branch_id='.$this->branch->id.'&strict_branch=0');
+        $legacy->assertOk();
+        $legacyNames = collect($legacy->json())->pluck('name')->all();
+        $this->assertContains('Resort Wide', $legacyNames);
+    }
+
+    public function test_customer_menu_items_scope_to_branch_with_flags_and_khr(): void
+    {
+        $otherBranch = Branch::create([
+            'resort_id' => $this->resort->id,
+            'name' => 'Far Branch',
+            'address' => 'Far',
+            'status' => 'active',
+        ]);
+
+        $sharedCategory = FoodCategory::create([
+            'resort_id' => $this->resort->id,
+            'branch_id' => null,
+            'name' => 'Shared',
+            'status' => 'active',
+        ]);
+
+        $otherCategory = FoodCategory::create([
+            'resort_id' => $this->resort->id,
+            'branch_id' => $otherBranch->id,
+            'name' => 'Other',
+            'status' => 'active',
+        ]);
+
+        $local = MenuItem::create([
+            'food_category_id' => $this->category->id,
+            'name' => 'Lok Lak',
+            'price' => 22,
+            'is_available' => true,
+            'status' => 'active',
+            'is_vegetarian' => true,
+            'is_spicy' => false,
+            'is_chefs_pick' => true,
+            'is_featured' => false,
+        ]);
+
+        MenuItem::create([
+            'food_category_id' => $sharedCategory->id,
+            'name' => 'Shared Soup',
+            'price' => 10,
+            'is_available' => true,
+            'status' => 'active',
+        ]);
+
+        MenuItem::create([
+            'food_category_id' => $otherCategory->id,
+            'name' => 'Far Away',
+            'price' => 15,
+            'is_available' => true,
+            'status' => 'active',
+        ]);
+
+        $response = $this->getJson('/api/customer/menu-items?branch_id='.$this->branch->id);
+
+        $response->assertOk();
+        $names = collect($response->json())->pluck('name')->all();
+        $this->assertSame(['Lok Lak'], $names);
+
+        $legacy = $this->getJson('/api/customer/menu-items?branch_id='.$this->branch->id.'&strict_branch=0');
+        $legacy->assertOk();
+        $this->assertSame(['Lok Lak', 'Shared Soup'], collect($legacy->json())->pluck('name')->all());
+
+        $row = collect($response->json())->firstWhere('id', $local->id);
+        $this->assertTrue($row['is_vegetarian']);
+        $this->assertTrue($row['is_chef_special']);
+        $this->assertTrue($row['is_signature']);
+        $this->assertSame(90200, $row['price_khr']); // 22 USD x 4100 default rate
+    }
+
     public function test_guest_can_fetch_menu_item_by_id(): void
     {
         $item = MenuItem::create([

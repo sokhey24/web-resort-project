@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { LockOutlined, ExclamationCircleOutlined, CheckCircleOutlined } from "@ant-design/icons";
 import { request } from "../../util/request";
-import logoResort from "../../assets/image/LogoResort.jpg";
+import { useBrandingStore } from "../../store/useBrandingStore";
+import ResortLogo from "../../components/brand/ResortLogo";
 import bgLogin from "../../assets/image/Background_loginPage.webp";
 
 export default function ResetPassword() {
@@ -11,12 +12,18 @@ export default function ResetPassword() {
   const navigate    = useNavigate();
   const email       = location.state?.email ?? "";
   const reset_token = location.state?.reset_token ?? "";
+  const logoUrl = useBrandingStore((s) => s.logoUrl);
+  const refreshBranding = useBrandingStore((s) => s.refreshBranding);
 
   const [password,    setPassword]    = useState("");
   const [confirm,     setConfirm]     = useState("");
   const [loading,     setLoading]     = useState(false);
   const [errorMsg,    setErrorMsg]    = useState("");
   const [success,     setSuccess]     = useState(false);
+
+  useEffect(() => {
+    refreshBranding();
+  }, [refreshBranding]);
 
   // Redirect if no token
   if (!email || !reset_token) {
@@ -60,7 +67,7 @@ export default function ResetPassword() {
 
       <div className="w-full max-w-[420px] bg-white rounded-xl shadow-2xl p-10 relative z-10">
         <div className="text-center mb-8">
-          <img src={logoResort} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
+          <ResortLogo src={logoUrl} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
           <h2 className="text-2xl font-bold text-[#102A43] mt-2 mb-1">Reset Password</h2>
           <p className="text-[#829AB1] text-sm">Enter your new password below</p>
         </div>

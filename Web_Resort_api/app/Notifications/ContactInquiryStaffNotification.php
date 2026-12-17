@@ -10,7 +10,7 @@ class ContactInquiryStaffNotification extends RmsDatabaseNotification
 
     public function preferenceCategory(): string
     {
-        return 'system';
+        return 'inquiry';
     }
 
     public function toDatabase(object $notifiable): array

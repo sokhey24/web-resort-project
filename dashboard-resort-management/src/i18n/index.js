@@ -1,6 +1,7 @@
 import { en } from "./en";
 import { km } from "./km";
 import { useLanguageStore } from "../store/useLanguageStore";
+import { useDashboardUiTranslationStore } from "../store/useDashboardUiTranslationStore";
 
 export const dictionaries = { en, km };
 
@@ -8,6 +9,9 @@ export const dictionaries = { en, km };
  * Access nested dictionary value with dot notation like 'nav.dashboard'
  */
 export function getTranslation(lang, path, fallback = "") {
+  const custom = useDashboardUiTranslationStore.getState().resolveOverride(lang, path);
+  if (custom) return custom;
+
   const dict = dictionaries[lang] || dictionaries.km;
   if (!path) return fallback;
 
@@ -40,6 +44,7 @@ export function useTranslation() {
   const language = useLanguageStore((s) => s.language);
   const setLanguage = useLanguageStore((s) => s.setLanguage);
   const toggleLanguage = useLanguageStore((s) => s.toggleLanguage);
+  useDashboardUiTranslationStore((s) => s.revision);
 
   const t = (path, fallback = "") => getTranslation(language, path, fallback);
 

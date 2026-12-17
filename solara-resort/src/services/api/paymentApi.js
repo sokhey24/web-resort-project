@@ -1,5 +1,10 @@
 import axiosClient from './axiosClient.js';
 
+export async function createFoodOrderKhqr(foodOrderId, gateway = 'aba-khqr') {
+  const { data } = await axiosClient.post(`customer/food-orders/${foodOrderId}/khqr`, { gateway });
+  return data?.data ?? data;
+}
+
 export async function createBookingKhqr(bookingId, gateway = 'aba-khqr') {
   const { data } = await axiosClient.post(`customer/bookings/${bookingId}/khqr`, { gateway });
   return data?.data ?? data;
@@ -19,6 +24,13 @@ export async function verifyKhqrPayment(paymentId) {
 
 export async function createStripePaymentIntent(bookingId, clientRequestId) {
   const { data } = await axiosClient.post(`customer/bookings/${bookingId}/stripe/payment-intent`, {
+    client_request_id: clientRequestId,
+  });
+  return data?.data ?? data;
+}
+
+export async function createFoodOrderStripePaymentIntent(foodOrderId, clientRequestId) {
+  const { data } = await axiosClient.post(`customer/food-orders/${foodOrderId}/stripe/payment-intent`, {
     client_request_id: clientRequestId,
   });
   return data?.data ?? data;

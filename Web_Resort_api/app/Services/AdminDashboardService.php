@@ -114,19 +114,45 @@ class AdminDashboardService
         return $query;
     }
 
-    private function scopedPayments(?User $user): Builder
+    private function scopedPayments(?User $user, array $filters = []): Builder
     {
         $query = Payment::query();
+
+        // 1. Resort Scoping
         if ($user && ! $this->resortAccess->bypassesResortScope($user)) {
             $assigned = $this->resortAccess->assignedResortIds($user);
             if ($assigned === []) {
                 $query->whereRaw('1 = 0');
             } else {
-                $query->whereHas('booking', fn ($b) => $b->whereIn('resort_id', $assigned));
+                $query->where(function ($q) use ($assigned) {
+                    $q->whereHas('booking', fn ($b) => $b->whereIn('resort_id', $assigned))
+                      ->orWhereHasMorph('reference', [\App\Models\FoodOrder::class], fn ($o) => $o->whereHas('restaurantTable', fn ($t) => $t->whereIn('resort_id', $assigned)));
+                });
             }
+        } elseif (! empty($filters['resort_id'])) {
+            $resortId = (int) $filters['resort_id'];
+            $query->where(function ($q) use ($resortId) {
+                $q->whereHas('booking', fn ($b) => $b->where('resort_id', $resortId))
+                  ->orWhereHasMorph('reference', [\App\Models\FoodOrder::class], fn ($o) => $o->whereHas('restaurantTable', fn ($t) => $t->where('resort_id', $resortId)));
+            });
+        }
+
+        // 2. Branch Scoping (payments have no branch_id column — scope via booking / food order)
+        $branchId = $filters['branch_id'] ?? null;
+        if ($branchId !== null && $branchId !== '' && $branchId !== 'all') {
+            $branchId = (int) $branchId;
+            $query->where(function ($q) use ($branchId) {
+                $q->whereHas('booking', fn ($b) => $b->where('branch_id', $branchId))
+                    ->orWhereHasMorph('reference', [FoodOrder::class], fn ($o) => $o->where('branch_id', $branchId));
+            });
         }
 
         return $query;
+    }
+
+    private function netRevenueSum(Builder $paymentsQuery): float
+    {
+        return (float) (clone $paymentsQuery)->sum(DB::raw('paid_amount - COALESCE(refund_amount, 0)'));
     }
 
     private function scopedFoodOrders(?User $user, array $filters = []): Builder
@@ -170,9 +196,13 @@ class AdminDashboardService
 
         $bookings = $this->scopedBookings($user, $filters);
         $rooms    = $this->scopedRooms($user, $filters);
-        $payments = $this->scopedPayments($user)->where('status', 'paid');
+        $payments = $this->scopedPayments($user, $filters)->where('status', 'paid');
 
         $guestQuery = (clone $bookings)->whereNotNull('user_id')->distinct('user_id');
+
+        $revenueQuery = (clone $payments);
+        $this->applyDateFilter($revenueQuery, $filters, 'paid_at');
+        $netRevenue = $this->netRevenueSum($revenueQuery);
 
         return [
             'total_users'       => $this->resortAccess->bypassesResortScope($user)
@@ -190,7 +220,7 @@ class AdminDashboardService
             'today_checkouts'   => (clone $bookings)->whereDate('check_out', $checkoutDate)->whereIn('status', ['checked_in', 'completed'])->count(),
             'current_stays'     => (clone $bookings)->where('status', 'checked_in')->count(),
             'occupancy_rate'    => $this->occupancyRate($user, $filters),
-            'total_revenue'     => (float) $this->applyDateFilter(clone $payments, $filters, 'paid_at')->sum('paid_amount'),
+            'total_revenue'     => round(max(0, $netRevenue), 2),
             'pending_payments'  => (float) (clone $bookings)->sum('balance_due'),
             'restaurant_orders' => $this->applyDateFilter($this->scopedFoodOrders($user, $filters), $filters, 'created_at')->count(),
         ];
@@ -200,7 +230,7 @@ class AdminDashboardService
     {
         $year = ! empty($filters['year']) ? $filters['year'] : Carbon::now()->year;
 
-        $query = $this->scopedPayments($user)->where('status', 'paid')->whereYear('paid_at', $year);
+        $query = $this->scopedPayments($user, $filters)->where('status', 'paid')->whereYear('paid_at', $year);
 
         if (! empty($filters['date'])) {
             $query->whereDate('paid_at', $filters['date']);
@@ -208,26 +238,32 @@ class AdminDashboardService
             $query->whereMonth('paid_at', $filters['month']);
         }
 
-        return $query->select(
+        $revenueByMonth = $query->select(
             DB::raw('MONTH(paid_at) as month_num'),
             DB::raw('MONTHNAME(paid_at) as month'),
-            DB::raw('SUM(paid_amount) as revenue')
+            DB::raw('SUM(paid_amount - COALESCE(refund_amount, 0)) as revenue')
         )
             ->groupBy('month_num', 'month')
             ->orderBy('month_num')
             ->get()
-            ->map(fn ($row) => [
-                'month'   => $row->month,
-                'revenue' => (float) $row->revenue,
-            ])
-            ->values()
-            ->toArray();
+            ->keyBy('month_num');
+
+        $months = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $row = $revenueByMonth->get($m);
+            $months[] = [
+                'month'   => Carbon::create($year, $m, 1)->format('F'),
+                'revenue' => round(max(0, (float) ($row?->revenue ?? 0)), 2),
+            ];
+        }
+
+        return $months;
     }
 
     /**
      * Monthly resort bookings vs restaurant food orders (same year / filter scope as monthly_revenue).
      *
-     * @return array<int, array{month: string, bookings: int, restaurant_orders: int}>
+     * @return array<int, array{month: string, month_num: int, bookings: int, restaurant_orders: int, revenue: float}>
      */
     private function getMonthlyPerformance(array $filters, ?User $user): array
     {
@@ -235,22 +271,24 @@ class AdminDashboardService
 
         $bookingsQuery = $this->scopedBookings($user, $filters)->whereYear('created_at', $year);
         $ordersQuery   = $this->scopedFoodOrders($user, $filters)->whereYear('created_at', $year);
+        $paymentsQuery = $this->scopedPayments($user, $filters)->where('status', 'paid')->whereYear('paid_at', $year);
 
         if (! empty($filters['date'])) {
             $bookingsQuery->whereDate('created_at', $filters['date']);
             $ordersQuery->whereDate('created_at', $filters['date']);
+            $paymentsQuery->whereDate('paid_at', $filters['date']);
         } elseif (! empty($filters['month'])) {
             $bookingsQuery->whereMonth('created_at', $filters['month']);
             $ordersQuery->whereMonth('created_at', $filters['month']);
+            $paymentsQuery->whereMonth('paid_at', $filters['month']);
         }
 
         $bookingsByMonth = $bookingsQuery
             ->select(
                 DB::raw('MONTH(created_at) as month_num'),
-                DB::raw('MONTHNAME(created_at) as month'),
                 DB::raw('COUNT(*) as bookings')
             )
-            ->groupBy('month_num', 'month')
+            ->groupBy('month_num')
             ->orderBy('month_num')
             ->get()
             ->keyBy('month_num');
@@ -258,26 +296,39 @@ class AdminDashboardService
         $ordersByMonth = $ordersQuery
             ->select(
                 DB::raw('MONTH(created_at) as month_num'),
-                DB::raw('MONTHNAME(created_at) as month'),
                 DB::raw('COUNT(*) as restaurant_orders')
             )
-            ->groupBy('month_num', 'month')
+            ->groupBy('month_num')
             ->orderBy('month_num')
             ->get()
             ->keyBy('month_num');
 
-        $monthNums = $bookingsByMonth->keys()->merge($ordersByMonth->keys())->unique()->sort()->values();
+        $revenueByMonth = $paymentsQuery
+            ->select(
+                DB::raw('MONTH(paid_at) as month_num'),
+                DB::raw('SUM(paid_amount - COALESCE(refund_amount, 0)) as revenue')
+            )
+            ->groupBy('month_num')
+            ->orderBy('month_num')
+            ->get()
+            ->keyBy('month_num');
 
-        return $monthNums->map(function ($monthNum) use ($bookingsByMonth, $ordersByMonth) {
-            $bookingRow = $bookingsByMonth->get($monthNum);
-            $orderRow   = $ordersByMonth->get($monthNum);
+        $result = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $bookingRow = $bookingsByMonth->get($m);
+            $orderRow   = $ordersByMonth->get($m);
+            $revenueRow = $revenueByMonth->get($m);
 
-            return [
-                'month'              => $bookingRow?->month ?? $orderRow?->month,
-                'bookings'           => (int) ($bookingRow?->bookings ?? 0),
-                'restaurant_orders'  => (int) ($orderRow?->restaurant_orders ?? 0),
+            $result[$m] = [
+                'month'             => Carbon::create($year, $m, 1)->format('F'),
+                'month_num'         => $m,
+                'bookings'          => (int) ($bookingRow?->bookings ?? 0),
+                'restaurant_orders' => (int) ($orderRow?->restaurant_orders ?? 0),
+                'revenue'           => round(max(0, (float) ($revenueRow?->revenue ?? 0)), 2),
             ];
-        })->values()->all();
+        }
+
+        return array_values($result);
     }
 
     private function getBookingStatistics(array $filters, ?User $user): array
@@ -378,14 +429,18 @@ class AdminDashboardService
             ->toArray();
     }
 
+    /**
+     * Occupancy rate (%) = occupied ÷ (total physical rooms − maintenance) × 100.
+     * Denominator uses sellable inventory only (maintenance excluded).
+     */
     private function occupancyRate(?User $user, array $filters = []): float
     {
-        $rooms = $this->scopedRooms($user, $filters);
-        $total = (clone $rooms)->count();
-        $maintenance = (clone $rooms)->where('status', 'maintenance')->count();
-        $occupied = (clone $rooms)->where('status', 'occupied')->count();
-        $sellable = max(1, $total - $maintenance);
+        $scopedRooms = $this->scopedRooms($user, $filters);
+        $totalRooms = (clone $scopedRooms)->count();
+        $maintenanceRooms = (clone $scopedRooms)->where('status', 'maintenance')->count();
+        $sellableRooms = max(1, $totalRooms - $maintenanceRooms);
+        $occupiedRooms = (clone $scopedRooms)->where('status', 'occupied')->count();
 
-        return round(($occupied / $sellable) * 100, 1);
+        return round(($occupiedRooms / $sellableRooms) * 100, 1);
     }
 }

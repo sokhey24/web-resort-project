@@ -15,6 +15,7 @@ class StoreReviewRequest extends FormRequest
     {
         return [
             'room_id' => 'required|integer|exists:rooms,id',
+            'booking_id' => 'nullable|integer|exists:bookings,id',
             'rating'  => 'required|integer|min:1|max:5',
             'title'   => 'nullable|string|max:180',
             'comment' => 'required|string|max:5000',

@@ -428,12 +428,12 @@ class FolioService
 
         $paid = (float) Payment::query()
             ->where('booking_id', $booking->id)
-            ->where('status', 'paid')
+            ->whereIn('status', ['paid', 'refunded'])
             ->sum('paid_amount');
 
         $refunded = (float) Payment::query()
             ->where('booking_id', $booking->id)
-            ->where('status', 'refunded')
+            ->whereIn('status', ['paid', 'refunded'])
             ->sum('refund_amount');
 
         $netPaid = max(0, round($paid - $refunded, 2));

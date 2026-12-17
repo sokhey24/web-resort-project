@@ -18,11 +18,6 @@ import {
   Mail,
   Clock,
   MessageCircle,
-  Utensils,
-  Wine,
-  Sparkles,
-  Compass,
-  Camera,
   ShoppingBag,
 } from 'lucide-react';
 import { SITE_CONTACT } from '../../constants/siteContact.js';
@@ -36,82 +31,29 @@ import {
 import { Button } from '../ui/Button.jsx';
 import { BrandLogo } from '../brand/BrandLogo.jsx';
 import { SignOutConfirmDialog } from '../auth/SignOutConfirmDialog.jsx';
+import { useWebsiteContent } from '../../hooks/useWebsiteContent.js';
+import {
+  resolveBrandWordmark,
+  resolveContactDetails,
+} from '../../util/marketingContent.js';
+import {
+  isDropdownGroupActive,
+  isNavPathActive,
+  resolveMainNavigation,
+} from '../../util/navMenu.js';
 
 const MOBILE_NAV_PANEL_ID = 'solara-mobile-nav-panel';
 const SCROLL_THRESHOLD = 20;
-/** Fallback until header height is measured (avoids menu covering the bar). */
-const FALLBACK_HEADER_HEIGHT_PX = 108;
+/** Reads pre-hydrate --site-header-height from CSS (responsive fallback until measured). */
+function readFallbackHeaderHeightPx() {
+  if (typeof document === 'undefined') return 68;
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--site-header-height');
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 68;
+}
 
 function openConciergeChat() {
   window.dispatchEvent(new CustomEvent('solara:open-concierge'));
-}
-
-function matchPathPrefix(pathname, base) {
-  return pathname === base || pathname.startsWith(`${base}/`);
-}
-
-function isHomeNavActive(pathname) {
-  return pathname === '/';
-}
-
-function isRoomNavActive(pathname) {
-  return (
-    matchPathPrefix(pathname, '/rooms') ||
-    pathname === '/room' ||
-    pathname.startsWith('/room/')
-  );
-}
-
-/** Branch / sanctuary listing and detail routes (legacy aliases included). */
-function isFacilitiesNavActive(pathname) {
-  return (
-    matchPathPrefix(pathname, '/branches') ||
-    pathname === '/branch' ||
-    pathname.startsWith('/branch/') ||
-    matchPathPrefix(pathname, '/locations') ||
-    matchPathPrefix(pathname, '/resorts') ||
-    pathname === '/resort' ||
-    pathname.startsWith('/resort/')
-  );
-}
-
-function isServiceGroupActive(pathname) {
-  return (
-    matchPathPrefix(pathname, '/dining') ||
-    matchPathPrefix(pathname, '/services') ||
-    matchPathPrefix(pathname, '/activities') ||
-    matchPathPrefix(pathname, '/gallery')
-  );
-}
-
-function isAboutNavActive(pathname) {
-  return matchPathPrefix(pathname, '/about');
-}
-
-function isContactNavActive(pathname) {
-  return matchPathPrefix(pathname, '/contact');
-}
-
-/** Avoid /dining highlighting when on /dining/menu. */
-function isDropdownItemActive(path, pathname) {
-  if (path === '/dining') {
-    if (pathname === '/dining') return true;
-    if (pathname.startsWith('/dining/') && !pathname.startsWith('/dining/menu')) return true;
-    return false;
-  }
-  if (path === '/dining/menu') {
-    return pathname === '/dining/menu' || pathname.startsWith('/dining/menu/');
-  }
-  if (path === '/services') {
-    return matchPathPrefix(pathname, '/services');
-  }
-  if (path === '/activities') {
-    return matchPathPrefix(pathname, '/activities');
-  }
-  if (path === '/gallery') {
-    return matchPathPrefix(pathname, '/gallery');
-  }
-  return matchPathPrefix(pathname, path);
 }
 
 function NavUnderline({ active }) {
@@ -139,9 +81,35 @@ function PrimaryNavLink({ to, active, headerBarSolid, children, onNavigate }) {
   );
 }
 
+function PrimaryNavExternal({ href, headerBarSolid, children, onNavigate }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={onNavigate}
+      className={primaryNavLinkClass(false, headerBarSolid)}
+    >
+      {children}
+      <NavUnderline active={false} />
+    </a>
+  );
+}
+
+function mobileNavRowClass(active) {
+  return `relative text-sm font-medium tracking-wide min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
+    active
+      ? 'text-gold font-semibold bg-gold/10 border border-gold/25'
+      : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
+  }`;
+}
+
 function primaryNavLinkClass(active, headerBarSolid) {
-  return `relative text-xs font-medium tracking-wider uppercase transition-colors duration-200 py-1.5 px-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 rounded-sm ${
-    active ? 'text-gold' : navBarForegroundMuted(headerBarSolid)
+  const inactive = headerBarSolid
+    ? 'text-text/90 hover:text-gold'
+    : 'text-white/95 hover:text-gold-light';
+  return `relative whitespace-nowrap text-sm font-medium tracking-wide transition-colors duration-200 py-2 px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 rounded-sm ${
+    active ? 'text-gold font-semibold' : inactive
   }`;
 }
 
@@ -198,11 +166,15 @@ function NavDropdown({ label, items, groupActive, isItemActive, headerBarSolid }
     setOpen((prev) => !prev);
   };
 
-  const goToItem = (path) => (e) => {
+  const goToItem = (item) => (e) => {
     e.preventDefault();
     clearCloseTimer();
     setOpen(false);
-    navigate(path);
+    if (item.isExternal) {
+      window.open(item.path, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    navigate(item.path);
   };
 
   return (
@@ -227,9 +199,9 @@ function NavDropdown({ label, items, groupActive, isItemActive, headerBarSolid }
       >
         <span>{label}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''} ${
-            groupActive ? 'text-gold' : ''
-          }`}
+          className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+            open ? 'rotate-180' : ''
+          } ${groupActive ? 'text-gold' : ''}`}
           aria-hidden
         />
         <span
@@ -254,32 +226,57 @@ function NavDropdown({ label, items, groupActive, isItemActive, headerBarSolid }
             {/* Invisible bridge so pointer does not leave the hover zone between trigger and panel */}
             <div className="h-2.5" aria-hidden />
             <div
-              className="bg-surface/95 backdrop-blur-xl border border-border/80 shadow-2xl rounded-2xl p-3 min-w-[280px]"
+              className="w-80 min-w-[300px] rounded-2xl p-3 bg-[#0f1419]/95 dark:bg-slate-900/95 border border-amber-500/25 shadow-[0_20px_50px_rgba(0,0,0,0.5)] backdrop-blur-md"
               role="menu"
             >
               <ul className="flex flex-col gap-0.5">
                 {items.map((item) => {
                   const active = isItemActive(item.path);
                   const Icon = item.icon;
-                  return (
-                    <li key={item.path} role="none">
-                      <Link
-                        to={item.path}
-                        role="menuitem"
-                        onClick={goToItem(item.path)}
-                        className={`flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          active
-                            ? 'bg-gold/10 text-gold'
-                            : 'text-text hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={active ? 'page' : undefined}
-                      >
-                        <Icon className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden />
-                        <span className="min-w-0 text-left">
-                          <span className="block text-sm font-medium leading-snug">{item.label}</span>
-                          <span className="block text-[11px] text-muted leading-snug mt-0.5">{item.sub}</span>
+                  const rowClass = `group flex items-start gap-3.5 rounded-xl p-3 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                    active
+                      ? 'bg-amber-500/15 text-amber-400'
+                      : 'text-slate-100 hover:bg-white/5'
+                  }`;
+                  const inner = (
+                    <>
+                      <span className="p-2 rounded-lg bg-white/5 text-amber-400 shrink-0 group-hover:scale-110 transition-transform motion-reduce:transform-none">
+                        <Icon className="w-4 h-4" aria-hidden />
+                      </span>
+                      <span className="min-w-0 text-left">
+                        <span className="block text-sm font-semibold tracking-wide text-white group-hover:text-amber-300">
+                          {item.label}
                         </span>
-                      </Link>
+                        <span className="block text-xs text-slate-300 mt-0.5 line-clamp-1 group-hover:text-slate-200">
+                          {item.sub}
+                        </span>
+                      </span>
+                    </>
+                  );
+                  return (
+                    <li key={item.id || item.path} role="none">
+                      {item.isExternal ? (
+                        <a
+                          href={item.path}
+                          role="menuitem"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={goToItem(item)}
+                          className={rowClass}
+                        >
+                          {inner}
+                        </a>
+                      ) : (
+                        <Link
+                          to={item.path}
+                          role="menuitem"
+                          onClick={goToItem(item)}
+                          className={rowClass}
+                          aria-current={active ? 'page' : undefined}
+                        >
+                          {inner}
+                        </Link>
+                      )}
                     </li>
                   );
                 })}
@@ -322,13 +319,15 @@ function MobileNavAccordion({
             ? t('nav.collapseSection', 'Collapse section')
             : t('nav.expandSection', 'Expand section')
         }
-        className={`w-full flex items-center justify-between gap-3 min-h-[48px] px-3 text-sm font-medium tracking-wider uppercase transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-          groupActive ? 'text-gold bg-gold/10' : 'text-text hover:bg-surface-hover'
+        className={`w-full flex items-center justify-between gap-3 min-h-[48px] px-3 text-sm font-medium tracking-wide transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
+          groupActive ? 'text-gold font-semibold bg-gold/10' : 'text-text hover:bg-surface-hover'
         }`}
       >
         <span>{label}</span>
         <ChevronDown
-          className={`w-4 h-4 shrink-0 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+            expanded ? 'rotate-180' : ''
+          }`}
           aria-hidden
         />
       </button>
@@ -348,24 +347,42 @@ function MobileNavAccordion({
               {items.map((item) => {
                 const active = isItemActive(item.path);
                 const Icon = item.icon;
+                const rowClass = `group flex items-start gap-3 min-h-[44px] rounded-xl px-3 py-2.5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
+                  active
+                    ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                    : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
+                }`;
+                const inner = (
+                  <>
+                    <Icon className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden />
+                    <span className="min-w-0 text-left normal-case tracking-normal">
+                      <span className="block text-sm font-medium">{item.label}</span>
+                      <span className="block text-[11px] text-muted mt-0.5">{item.sub}</span>
+                    </span>
+                  </>
+                );
                 return (
-                  <li key={item.path}>
-                    <Link
-                      to={item.path}
-                      onClick={onLinkClick}
-                      className={`flex items-start gap-3 min-h-[44px] rounded-xl px-3 py-2.5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                        active
-                          ? 'bg-gold/15 text-gold border border-gold/30'
-                          : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                      }`}
-                      aria-current={active ? 'page' : undefined}
-                    >
-                      <Icon className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden />
-                      <span className="min-w-0 text-left normal-case tracking-normal">
-                        <span className="block text-sm font-medium">{item.label}</span>
-                        <span className="block text-[11px] text-muted mt-0.5">{item.sub}</span>
-                      </span>
-                    </Link>
+                  <li key={item.id || item.path}>
+                    {item.isExternal ? (
+                      <a
+                        href={item.path}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={onLinkClick}
+                        className={rowClass}
+                      >
+                        {inner}
+                      </a>
+                    ) : (
+                      <Link
+                        to={item.path}
+                        onClick={onLinkClick}
+                        className={rowClass}
+                        aria-current={active ? 'page' : undefined}
+                      >
+                        {inner}
+                      </Link>
+                    )}
                   </li>
                 );
               })}
@@ -407,28 +424,79 @@ function navBarForeground(isScrolled) {
   return isScrolled ? 'text-text' : 'text-slate-200';
 }
 
-function useMeasuredHeaderHeight(headerRef) {
-  const [height, setHeight] = useState(0);
+function NavAuthActionsPlaceholder({ t }) {
+  return (
+    <div
+      className="flex items-center gap-1.5 sm:gap-2 shrink-0"
+      role="status"
+      aria-live="polite"
+      aria-label={t('auth.sessionLoading', 'Verifying guest session...')}
+    >
+      <span
+        className="hidden sm:block h-[34px] w-[4.5rem] rounded-[var(--radius-button)] border border-border/40 bg-surface/20 animate-pulse"
+        aria-hidden
+      />
+      <span
+        className="h-[40px] sm:h-[34px] w-[5.5rem] sm:w-[6.25rem] rounded-[var(--radius-button)] bg-gold/20 border border-gold/25 animate-pulse"
+        aria-hidden
+      />
+    </div>
+  );
+}
+
+function useMeasuredHeaderHeight(headerRef, remeasureDeps = []) {
+  const [height, setHeight] = useState(readFallbackHeaderHeightPx);
+  const appliedHeightRef = useRef(null);
 
   useEffect(() => {
     const el = headerRef.current;
     if (!el) return undefined;
 
-    const update = () => {
-      setHeight(Math.round(el.getBoundingClientRect().height));
+    let frame = 0;
+
+    const applyHeight = (px) => {
+      const next = px > 0 ? px : readFallbackHeaderHeightPx();
+      const prevApplied = appliedHeightRef.current;
+      const changed =
+        prevApplied == null || Math.abs(next - prevApplied) >= 2;
+      if (changed) {
+        appliedHeightRef.current = next;
+        document.documentElement.style.setProperty('--site-header-height', `${next}px`);
+      }
+      setHeight((prev) => (prev === next ? prev : next));
     };
 
-    update();
+    const measure = () => {
+      const measured = Math.round(el.getBoundingClientRect().height);
+      applyHeight(measured);
+    };
+
+    const scheduleMeasure = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+
+    scheduleMeasure();
 
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', update);
-      return () => window.removeEventListener('resize', update);
+      window.addEventListener('resize', scheduleMeasure);
+      return () => {
+        if (frame) cancelAnimationFrame(frame);
+        window.removeEventListener('resize', scheduleMeasure);
+      };
     }
 
-    const observer = new ResizeObserver(() => update());
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [headerRef]);
+    window.addEventListener('resize', scheduleMeasure);
+
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-measure when nav content reflows (e.g. language)
+  }, [headerRef, ...remeasureDeps]);
 
   return height;
 }
@@ -443,9 +511,20 @@ export const Navbar = () => {
     setLanguage,
     t,
     user,
+    authStatus,
     logout,
     unreadCount,
   } = useApp();
+  const { grouped: groupedContent, loading: websiteContentLoading } =
+    useWebsiteContent('navigation');
+  const brandWordmark = useMemo(
+    () => resolveBrandWordmark(groupedContent, { t, language }),
+    [groupedContent, t, language]
+  );
+  const contactDetails = useMemo(
+    () => resolveContactDetails(groupedContent, { t, language, siteContact: SITE_CONTACT }),
+    [groupedContent, t, language]
+  );
   const { totalCount: diningCartCount } = useDiningCart();
 
   const headerRef = useRef(null);
@@ -453,8 +532,6 @@ export const Navbar = () => {
   const mobileMenuTriggerRef = useRef(null);
   const mobileNavFirstLinkRef = useRef(null);
   const mobileNavScrollRef = useRef(null);
-
-  const headerHeight = useMeasuredHeaderHeight(headerRef);
 
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -466,6 +543,22 @@ export const Navbar = () => {
   const [isWideNav, setIsWideNav] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false
   );
+
+  const mainNavItems = useMemo(
+    () =>
+      resolveMainNavigation(groupedContent, {
+        t,
+        language,
+        loading: websiteContentLoading,
+      }),
+    [groupedContent, t, language, websiteContentLoading]
+  );
+
+  const headerHeight = useMeasuredHeaderHeight(headerRef, [
+    language,
+    mainNavItems.length,
+    websiteContentLoading,
+  ]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -532,10 +625,16 @@ export const Navbar = () => {
 
   useEffect(() => {
     if (!mobileMenuOpen) return undefined;
-    const prev = document.body.style.overflow;
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
     document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
     return () => {
-      document.body.style.overflow = prev;
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
     };
   }, [mobileMenuOpen]);
 
@@ -565,7 +664,7 @@ export const Navbar = () => {
     }
 
     sessionStorage.setItem(DINING_CART_OPEN_FLAG, '1');
-    navigate('/dining/menu');
+    navigate('/dining');
   }, [location.pathname, navigate]);
 
   const chooseLanguage = useCallback(
@@ -576,60 +675,15 @@ export const Navbar = () => {
     [language, setLanguage]
   );
 
-  const serviceItems = useMemo(
-    () => [
-      {
-        path: '/dining',
-        label: t('nav.diningLounges', 'Dining & Lounges'),
-        sub: t('nav.diningLoungesSub', 'Signature culinary journeys'),
-        icon: Utensils,
-      },
-      {
-        path: '/dining/menu',
-        label: t('nav.foodMenus', 'Food Menus'),
-        sub: t('nav.foodMenusSub', 'A la carte dishes & drinks'),
-        icon: Wine,
-      },
-      {
-        path: '/services',
-        label: t('nav.spaWellness', 'Spa & Wellness'),
-        sub: t('nav.wellnessSpaSub', 'Holistic treatments & butler care'),
-        icon: Sparkles,
-      },
-      {
-        path: '/activities',
-        label: t('nav.activitiesTours', 'Activities & Tours'),
-        sub: t('nav.curatedActivitiesSub', 'Excursions, cruises & adventures'),
-        icon: Compass,
-      },
-      {
-        path: '/gallery',
-        label: t('nav.resortGallery', 'Resort Gallery'),
-        sub: t('nav.visualGallerySub', 'Sanctuary architecture in pictures'),
-        icon: Camera,
-      },
-    ],
-    [t]
-  );
-
   const pathname = location.pathname;
-  const isDropdownActive = useCallback(
-    (path) => isDropdownItemActive(path, pathname),
-    [pathname]
-  );
-  const homeActive = isHomeNavActive(pathname);
-  const roomActive = isRoomNavActive(pathname);
-  const facilitiesActive = isFacilitiesNavActive(pathname);
-  const serviceActive = isServiceGroupActive(pathname);
-  const aboutActive = isAboutNavActive(pathname);
-  const contactActive = isContactNavActive(pathname);
+  const isDropdownActive = useCallback((path) => isNavPathActive(path, pathname), [pathname]);
 
   const themeToggleLabel =
     theme === 'dark'
       ? t('nav.switchToLightMode', 'Switch to light mode')
       : t('nav.switchToDarkMode', 'Switch to dark mode');
 
-  const menuTopPx = headerHeight > 0 ? headerHeight : FALLBACK_HEADER_HEIGHT_PX;
+  const menuTopPx = headerHeight > 0 ? headerHeight : readFallbackHeaderHeightPx();
   const headerBarSolid = isScrolled || mobileMenuOpen;
 
   const logoTitleClass = headerBarSolid
@@ -644,7 +698,7 @@ export const Navbar = () => {
 
   const mobileMenuMaxHeight = `calc(100dvh - ${menuTopPx}px)`;
 
-  const resortDisplayName = `${t('brand.name', 'SOLARA')} ${t('brand.tagline', 'Resort & Spa')}`;
+  const resortDisplayName = brandWordmark.displayName;
   const topBarMuted = headerBarSolid ? 'text-text-secondary' : 'text-slate-300';
   const topBarLink = headerBarSolid
     ? 'text-text-secondary hover:text-gold'
@@ -655,14 +709,14 @@ export const Navbar = () => {
   return (
     <header
       ref={headerRef}
-      className={`fixed top-0 left-0 right-0 z-50 overflow-visible transition-[background-color,box-shadow,padding,border-color] duration-300 ${
+      className={`fixed top-0 left-0 right-0 z-50 overflow-visible transition-[background-color,box-shadow,border-color] duration-300 ${
         headerBarSolid
           ? 'bg-bg/95 backdrop-blur-xl border-b border-border shadow-sm'
-          : 'bg-gradient-to-b from-black/30 via-black/15 to-transparent backdrop-blur-sm'
+          : 'bg-gradient-to-b from-black/30 via-black/10 to-transparent backdrop-blur-[2px]'
       }`}
     >
       <div
-        className={`${topBarBg} border-b ${topBarBorder} backdrop-blur-md transition-colors duration-300`}
+        className={`hidden sm:block ${topBarBg} border-b ${topBarBorder} backdrop-blur-md transition-colors duration-300`}
         aria-label={t('nav.utilityBar', 'Resort contact and concierge')}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -675,14 +729,14 @@ export const Navbar = () => {
             </p>
             <div className="flex flex-1 lg:flex-none items-center justify-start lg:justify-center gap-x-3 sm:gap-x-4 overflow-x-auto no-scrollbar min-w-0">
               <span className={`lg:hidden font-medium shrink-0 ${headerBarSolid ? 'text-text' : 'text-white'}`}>
-                {t('brand.name', 'SOLARA')}
+                {brandWordmark.name}
               </span>
               <a
-                href={SITE_CONTACT.phoneHref}
+                href={contactDetails.phoneHref || SITE_CONTACT.phoneHref}
                 className={`inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors ${topBarLink}`}
               >
                 <Phone className="w-3 h-3 text-gold shrink-0" aria-hidden />
-                <span>{SITE_CONTACT.phone}</span>
+                <span>{contactDetails.phonePrimary || SITE_CONTACT.phone}</span>
               </a>
               <a
                 href={SITE_CONTACT.emailHref}
@@ -711,48 +765,59 @@ export const Navbar = () => {
         </div>
       </div>
 
-      <div className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${headerBarSolid ? 'py-2.5 sm:py-3.5' : 'py-3 sm:py-4'}`}>
-        <div className="flex flex-nowrap items-center justify-between gap-2 sm:gap-3 lg:gap-4 min-w-0">
-          <BrandLogo
-            to="/"
-            showWordmark
-            name={t('brand.name', 'SOLARA')}
-            tagline={t('brand.tagline', 'Resort & Spa')}
-            imgClassName="h-9 w-auto max-w-[44px] sm:h-10 sm:max-w-[52px] object-contain object-left shrink-0"
-            className="shrink min-w-0 max-w-[min(100%,11rem)] sm:max-w-none"
-            titleClassName={`${logoTitleClass} hidden sm:block text-lg sm:text-xl`}
-            taglineClassName={`${logoTaglineClass} hidden md:block`}
-          />
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 sm:py-3 lg:py-4">
+        <div className="flex flex-nowrap items-center justify-between gap-2 sm:gap-3 lg:gap-4 min-w-0 min-h-[48px] sm:min-h-[52px] lg:min-h-[56px]">
+          <div className="min-w-0 flex-1 sm:flex-initial sm:max-w-[min(100%,11rem)] lg:max-w-none">
+            <BrandLogo
+              to="/"
+              showWordmark
+              name={brandWordmark.name}
+              tagline={brandWordmark.tagline}
+              imageAlt={brandWordmark.displayName}
+              homeAriaLabel={brandWordmark.homeAriaLabel}
+              imgClassName="h-9 w-auto max-w-[40px] sm:h-10 sm:max-w-[52px] object-contain object-left shrink-0"
+              linkClassName="w-full"
+              className="w-full min-w-0 max-w-full"
+              titleClassName={`${logoTitleClass} block truncate text-[15px] leading-tight sm:text-lg lg:text-xl max-sm:tracking-[0.12em] sm:tracking-[0.2em]`}
+              taglineClassName={`${logoTaglineClass} hidden md:block`}
+            />
+          </div>
 
           <nav
-            className="hidden lg:flex items-center gap-4 xl:gap-6 min-w-0 flex-wrap justify-center"
+            className="hidden lg:flex flex-1 flex-nowrap items-center justify-center gap-4 xl:gap-6 min-w-0 min-h-[44px] mx-2"
             aria-label={t('nav.primaryNavigation', 'Primary navigation')}
           >
-            <PrimaryNavLink to="/" active={homeActive} headerBarSolid={headerBarSolid}>
-              {t('nav.home', 'Home')}
-            </PrimaryNavLink>
-            <PrimaryNavLink to="/rooms" active={roomActive} headerBarSolid={headerBarSolid}>
-              {t('nav.room', 'Room')}
-            </PrimaryNavLink>
-            <PrimaryNavLink to="/branches" active={facilitiesActive} headerBarSolid={headerBarSolid}>
-              {t('nav.facilities', 'Facilities')}
-            </PrimaryNavLink>
-            <NavDropdown
-              label={t('nav.service', 'Service')}
-              items={serviceItems}
-              groupActive={serviceActive}
-              isItemActive={isDropdownActive}
-              headerBarSolid={headerBarSolid}
-            />
-            <PrimaryNavLink to="/about" active={aboutActive} headerBarSolid={headerBarSolid}>
-              {t('nav.aboutUs', 'About Us')}
-            </PrimaryNavLink>
-            <PrimaryNavLink to="/contact" active={contactActive} headerBarSolid={headerBarSolid}>
-              {t('nav.contact', 'Contact')}
-            </PrimaryNavLink>
+            {mainNavItems.map((item) => {
+              const dropdownItems = item.dropdownItems || [];
+              if (item.isDropdown) {
+                return (
+                  <NavDropdown
+                    key={item.id}
+                    label={item.label}
+                    items={dropdownItems}
+                    groupActive={isDropdownGroupActive(dropdownItems, pathname)}
+                    isItemActive={isDropdownActive}
+                    headerBarSolid={headerBarSolid}
+                  />
+                );
+              }
+              if (item.isExternal) {
+                return (
+                  <PrimaryNavExternal key={item.id} href={item.path} headerBarSolid={headerBarSolid}>
+                    {item.label}
+                  </PrimaryNavExternal>
+                );
+              }
+              const active = isNavPathActive(item.path, pathname);
+              return (
+                <PrimaryNavLink key={item.id} to={item.path} active={active} headerBarSolid={headerBarSolid}>
+                  {item.label}
+                </PrimaryNavLink>
+              );
+            })}
           </nav>
 
-          <div className="flex flex-nowrap items-center gap-1 sm:gap-1.5 md:gap-2 lg:gap-2.5 shrink-0">
+          <div className="hidden sm:flex flex-nowrap items-center gap-1 sm:gap-1.5 md:gap-2 lg:gap-2.5 shrink-0 min-w-0">
             <div
               role="group"
               aria-label={t('nav.translate', 'Language')}
@@ -811,7 +876,9 @@ export const Navbar = () => {
               </button>
             )}
 
-            {user ? (
+            {authStatus === 'loading' ? (
+              <NavAuthActionsPlaceholder t={t} />
+            ) : user ? (
               <div className="relative" ref={userMenuRef}>
                 <button
                   type="button"
@@ -825,11 +892,17 @@ export const Navbar = () => {
                   aria-haspopup="true"
                   aria-label={t('nav.userAccountMenu', 'User account menu')}
                 >
-                  <img
-                    src={user.avatar}
-                    alt=""
-                    className="w-7 h-7 rounded-full object-cover border border-gold/40"
-                  />
+                  {user?.avatar ? (
+                    <img
+                      src={user.avatar}
+                      alt=""
+                      className="w-7 h-7 rounded-full object-cover border border-gold/40"
+                    />
+                  ) : (
+                    <span className="w-7 h-7 rounded-full bg-gold/15 border border-gold/40 flex items-center justify-center text-gold shrink-0">
+                      <User className="w-3.5 h-3.5" aria-hidden />
+                    </span>
+                  )}
                   <span
                     className={`hidden md:inline text-xs font-medium max-w-[100px] lg:max-w-[110px] truncate ${navBarForeground(headerBarSolid)}`}
                   >
@@ -933,26 +1006,26 @@ export const Navbar = () => {
                 </Button>
               </div>
             )}
-
-            <button
-              ref={mobileMenuTriggerRef}
-              type="button"
-              onClick={() => {
-                setUserMenuOpen(false);
-                setMobileMenuOpen((open) => !open);
-              }}
-              className={`lg:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] hover:bg-surface/50 ${iconBtnClass}`}
-              aria-expanded={mobileMenuOpen}
-              aria-controls={MOBILE_NAV_PANEL_ID}
-              aria-label={
-                mobileMenuOpen
-                  ? t('nav.closeMenu', 'Close navigation menu')
-                  : t('nav.openMenu', 'Open navigation menu')
-              }
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
           </div>
+
+          <button
+            ref={mobileMenuTriggerRef}
+            type="button"
+            onClick={() => {
+              setUserMenuOpen(false);
+              setMobileMenuOpen((open) => !open);
+            }}
+            className={`lg:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] shrink-0 hover:bg-surface/50 ${iconBtnClass}`}
+            aria-expanded={mobileMenuOpen}
+            aria-controls={MOBILE_NAV_PANEL_ID}
+            aria-label={
+              mobileMenuOpen
+                ? t('nav.closeMenu', 'Close navigation menu')
+                : t('nav.openMenu', 'Open navigation menu')
+            }
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
       </div>
 
@@ -1003,79 +1076,203 @@ export const Navbar = () => {
                       className="px-4 sm:px-6 pt-4 pb-2 flex flex-col gap-2"
                       aria-label={t('nav.primaryNavigation', 'Primary navigation')}
                     >
-                      <Link
-                        ref={mobileNavFirstLinkRef}
-                        to="/"
-                        onClick={closeMobileMenu}
-                        className={`text-sm font-medium tracking-wider uppercase min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          homeActive
-                            ? 'bg-gold/15 text-gold border border-gold/30'
-                            : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={homeActive ? 'page' : undefined}
-                      >
-                        {t('nav.home', 'Home')}
-                      </Link>
-                      <Link
-                        to="/rooms"
-                        onClick={closeMobileMenu}
-                        className={`text-sm font-medium tracking-wider uppercase min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          roomActive
-                            ? 'bg-gold/15 text-gold border border-gold/30'
-                            : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={roomActive ? 'page' : undefined}
-                      >
-                        {t('nav.room', 'Room')}
-                      </Link>
-                      <Link
-                        to="/branches"
-                        onClick={closeMobileMenu}
-                        className={`text-sm font-medium tracking-wider uppercase min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          facilitiesActive
-                            ? 'bg-gold/15 text-gold border border-gold/30'
-                            : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={facilitiesActive ? 'page' : undefined}
-                      >
-                        {t('nav.facilities', 'Facilities')}
-                      </Link>
-                      <MobileNavAccordion
-                        sectionId="mobile-nav-service"
-                        label={t('nav.service', 'Service')}
-                        items={serviceItems}
-                        groupActive={serviceActive}
-                        isItemActive={isDropdownActive}
-                        onLinkClick={closeMobileMenu}
-                        t={t}
-                      />
-                      <Link
-                        to="/about"
-                        onClick={closeMobileMenu}
-                        className={`text-sm font-medium tracking-wider uppercase min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          aboutActive
-                            ? 'bg-gold/15 text-gold border border-gold/30'
-                            : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={aboutActive ? 'page' : undefined}
-                      >
-                        {t('nav.aboutUs', 'About Us')}
-                      </Link>
-                      <Link
-                        to="/contact"
-                        onClick={closeMobileMenu}
-                        className={`text-sm font-medium tracking-wider uppercase min-h-[44px] flex items-center px-3 rounded-[var(--radius-button)] transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 ${
-                          contactActive
-                            ? 'bg-gold/15 text-gold border border-gold/30'
-                            : 'text-text border border-transparent hover:bg-surface-hover hover:text-gold'
-                        }`}
-                        aria-current={contactActive ? 'page' : undefined}
-                      >
-                        {t('nav.contact', 'Contact')}
-                      </Link>
+                      {mainNavItems.map((item, index) => {
+                        if (item.isDropdown) {
+                          return (
+                            <MobileNavAccordion
+                              key={item.id}
+                              sectionId={`mobile-nav-${item.id}`}
+                              label={item.label}
+                              items={item.dropdownItems || []}
+                              groupActive={isDropdownGroupActive(
+                                item.dropdownItems || [],
+                                pathname
+                              )}
+                              isItemActive={isDropdownActive}
+                              onLinkClick={closeMobileMenu}
+                              t={t}
+                            />
+                          );
+                        }
+
+                        const active = isNavPathActive(item.path, pathname);
+                        const className = mobileNavRowClass(active);
+
+                        if (item.isExternal) {
+                          return (
+                            <a
+                              key={item.id}
+                              ref={index === 0 ? mobileNavFirstLinkRef : undefined}
+                              href={item.path}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={closeMobileMenu}
+                              className={className}
+                            >
+                              {item.label}
+                            </a>
+                          );
+                        }
+
+                        return (
+                          <Link
+                            key={item.id}
+                            ref={index === 0 ? mobileNavFirstLinkRef : undefined}
+                            to={item.path}
+                            onClick={closeMobileMenu}
+                            className={className}
+                            aria-current={active ? 'page' : undefined}
+                          >
+                            {item.label}
+                          </Link>
+                        );
+                      })}
                     </nav>
 
                     <div className="border-t border-border px-4 sm:px-6 py-5 flex flex-col gap-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider text-muted font-medium mb-2 px-1">
+                          {t('nav.authenticationSection', 'Account')}
+                        </p>
+                        {authStatus === 'loading' ? (
+                          <div
+                            className="grid grid-cols-2 gap-2"
+                            role="status"
+                            aria-label={t('auth.sessionLoading', 'Verifying guest session...')}
+                          >
+                            <span className="min-h-[44px] rounded-[var(--radius-button)] border border-border/40 bg-surface/20 animate-pulse" aria-hidden />
+                            <span className="min-h-[44px] rounded-[var(--radius-button)] bg-gold/20 border border-gold/25 animate-pulse" aria-hidden />
+                          </div>
+                        ) : !user ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button
+                              variant="outline"
+                              size="md"
+                              className="min-h-[44px]"
+                              onClick={() => {
+                                closeMobileMenu();
+                                navigate('/login');
+                              }}
+                            >
+                              {t('nav.signIn', 'Sign In')}
+                            </Button>
+                            <Button
+                              variant="gold"
+                              size="md"
+                              className="min-h-[44px]"
+                              onClick={() => {
+                                closeMobileMenu();
+                                navigate('/booking');
+                              }}
+                            >
+                              {t('nav.bookStay', 'Book Stay')}
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <Button
+                              variant="secondary"
+                              size="md"
+                              className="w-full justify-start min-h-[44px]"
+                              onClick={() => {
+                                closeMobileMenu();
+                                navigate('/account');
+                              }}
+                              leftIcon={<User className="w-4 h-4 text-gold" />}
+                            >
+                              {t('nav.account', 'Account Dashboard')}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="w-full justify-start min-h-[44px] gap-2"
+                              onClick={() => {
+                                closeMobileMenu();
+                                navigate('/account/bookings');
+                              }}
+                            >
+                              <Calendar className="w-4 h-4 text-gold shrink-0" aria-hidden />
+                              {t('nav.bookings', 'My Bookings')}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="w-full text-rose-400 min-h-[44px]"
+                              onClick={requestSignOut}
+                            >
+                              {t('nav.signOut', 'Sign Out')}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="sm:hidden">
+                        <p className="text-[11px] uppercase tracking-wider text-muted font-medium mb-2 px-1">
+                          {t('nav.diningSection', 'Dining')}
+                        </p>
+                        <div className="flex flex-col gap-2 px-1">
+                          <button
+                            type="button"
+                            onClick={openDiningCart}
+                            className="relative inline-flex items-center justify-between gap-3 min-h-[44px] px-3 rounded-[var(--radius-button)] text-xs text-text border border-border bg-surface hover:bg-surface-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 w-full"
+                          >
+                            <span className="inline-flex items-center gap-2.5">
+                              <ShoppingBag className="w-4 h-4 text-gold shrink-0" aria-hidden />
+                              {t('nav.diningCart', 'View dining order')}
+                            </span>
+                            {diningCartCount > 0 && (
+                              <span className="min-w-[1.25rem] h-5 px-1.5 rounded-full bg-gold text-slate-950 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                                {diningCartCount > 99 ? '99+' : diningCartCount}
+                              </span>
+                            )}
+                          </button>
+                          <Link
+                            to="/dining"
+                            onClick={closeMobileMenu}
+                            className="inline-flex items-center gap-2.5 min-h-[44px] px-3 rounded-[var(--radius-button)] text-xs text-text border border-border/60 hover:bg-surface-hover hover:text-gold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50"
+                          >
+                            {t('nav.exploreDining', 'Explore dining')}
+                          </Link>
+                        </div>
+                      </div>
+
+                      <div className="sm:hidden">
+                        <p className="text-[11px] uppercase tracking-wider text-muted font-medium mb-2 px-1">
+                          {t('nav.utilityBar', 'Resort contact and concierge')}
+                        </p>
+                        <div className="flex flex-col gap-1 px-1">
+                          <a
+                            href={contactDetails.phoneHref || SITE_CONTACT.phoneHref}
+                            className="inline-flex items-center gap-2.5 min-h-[44px] px-3 rounded-[var(--radius-button)] text-xs text-text hover:bg-surface-hover hover:text-gold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50"
+                          >
+                            <Phone className="w-4 h-4 text-gold shrink-0" aria-hidden />
+                            <span>{contactDetails.phonePrimary || SITE_CONTACT.phone}</span>
+                          </a>
+                          <a
+                            href={SITE_CONTACT.emailHref}
+                            className="inline-flex items-center gap-2.5 min-h-[44px] px-3 rounded-[var(--radius-button)] text-xs text-text hover:bg-surface-hover hover:text-gold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50"
+                          >
+                            <Mail className="w-4 h-4 text-gold shrink-0" aria-hidden />
+                            <span className="truncate">{SITE_CONTACT.email}</span>
+                          </a>
+                          <span className="inline-flex items-center gap-2.5 min-h-[44px] px-3 text-xs text-muted">
+                            <Clock className="w-4 h-4 text-gold shrink-0" aria-hidden />
+                            {t('nav.conciergeHours', '24/7 Concierge')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              closeMobileMenu();
+                              openConciergeChat();
+                            }}
+                            className="inline-flex items-center gap-2.5 min-h-[44px] px-3 rounded-[var(--radius-button)] text-xs font-semibold text-gold hover:bg-surface-hover transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 w-full"
+                          >
+                            <MessageCircle className="w-4 h-4 shrink-0" aria-hidden />
+                            {t('nav.liveChat', 'Live Chat')}
+                          </button>
+                        </div>
+                      </div>
+
                       <div>
                         <p className="text-[11px] uppercase tracking-wider text-muted font-medium mb-2 px-1">
                           {t('nav.preferencesSection', 'Preferences')}
@@ -1124,61 +1321,6 @@ export const Navbar = () => {
                             <span>{themeToggleLabel}</span>
                           </button>
                         </div>
-                      </div>
-
-                      <div>
-                        <p className="text-[11px] uppercase tracking-wider text-muted font-medium mb-2 px-1">
-                          {t('nav.authenticationSection', 'Account')}
-                        </p>
-                        {!user ? (
-                          <div className="grid grid-cols-2 gap-2">
-                            <Button
-                              variant="outline"
-                              size="md"
-                              className="min-h-[44px]"
-                              onClick={() => {
-                                closeMobileMenu();
-                                navigate('/login');
-                              }}
-                            >
-                              {t('nav.signIn', 'Sign In')}
-                            </Button>
-                            <Button
-                              variant="gold"
-                              size="md"
-                              className="min-h-[44px]"
-                              onClick={() => {
-                                closeMobileMenu();
-                                navigate('/booking');
-                              }}
-                            >
-                              {t('nav.bookStay', 'Book Stay')}
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            <Button
-                              variant="secondary"
-                              size="md"
-                              className="w-full justify-start min-h-[44px]"
-                              onClick={() => {
-                                closeMobileMenu();
-                                navigate('/account');
-                              }}
-                              leftIcon={<User className="w-4 h-4 text-gold" />}
-                            >
-                              {t('nav.account', 'Account Dashboard')}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="w-full text-rose-400 min-h-[44px]"
-                              onClick={requestSignOut}
-                            >
-                              {t('nav.signOut', 'Sign Out')}
-                            </Button>
-                          </div>
-                        )}
                       </div>
                     </div>
                   </div>

@@ -1,32 +1,104 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ROUTES } from '../../config/routes.js';
 import { DINING_PAGE_IMAGES, DINING_SPACE_GALLERY } from '../../constants/diningPageImages.js';
 import { useApp } from '../../context/AppContext.jsx';
-import {
-  DINING_RESTAURANTS,
-  DISH_CATEGORIES,
-  DINING_POPULAR_PAGE_SIZE,
-  popularDishes,
-  DINING_RATING_SUMMARY,
-} from '../../data/diningData.js';
+import { ErrorState } from '../../components/ui/ErrorState.jsx';
+import { DINING_RESTAURANTS } from '../../data/diningData.js';
 import { DiningHero } from '../../components/dining/DiningHero.jsx';
-import { DiningQuickFilters } from '../../components/dining/DiningQuickFilters.jsx';
-import { PopularDishes } from '../../components/dining/PopularDishes.jsx';
+import { DiningLocationBar } from '../../components/dining/DiningLocationBar.jsx';
+import { UnifiedMenuGrid } from '../../components/dining/UnifiedMenuGrid.jsx';
 import { RestaurantSpace } from '../../components/dining/RestaurantSpace.jsx';
-import { CustomerReviews } from '../../components/dining/CustomerReviews.jsx';
+import { DiningReviewsSection } from '../../components/dining/DiningReviewsSection.jsx';
+import { useHashScroll } from '../../hooks/useHashScroll.js';
 import { ReservationCTA } from '../../components/dining/ReservationCTA.jsx';
 import { CardlistSummaryOrder } from './CardlistSummaryOrder.jsx';
 import { useDiningCart } from './useDiningCart.js';
 import { useDiningCheckout } from '../../hooks/useDiningCheckout.js';
 import { useWebsiteContent } from '../../hooks/useWebsiteContent.js';
-import { pickMarketingList } from '../../util/marketingContent.js';
+import { useDiningMenu } from '../../hooks/useDiningMenu.js';
+import { useBranches } from '../../hooks/useCatalog.js';
+import { PageDataGate } from '../../components/common/PageDataGate.jsx';
+import { resolveLiveMarketingList, selectDiningSpaceContent } from '../../util/marketingContent.js';
 import { resolveActivityImage } from '../../util/media.js';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+
+function dishSearchBlob(dish) {
+  const parts = [
+    dish.name,
+    dish.description,
+    dish.categoryName,
+    dish.categoryLabel,
+    ...(Array.isArray(dish.ingredients) ? dish.ingredients : []),
+    ...(Array.isArray(dish.dietary) ? dish.dietary : []),
+  ];
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+
+function isVegetarianDish(dish) {
+  if (dish.is_vegetarian === true || dish.isVegetarian === true) return true;
+  const blob = dishSearchBlob(dish);
+  if (blob.includes('vegetarian') || blob.includes('vegan')) return true;
+  return Array.isArray(dish.dietary) && dish.dietary.some((x) => /vegetarian|vegan/i.test(String(x)));
+}
+
+function isSpicyDish(dish) {
+  if (dish.is_spicy === true || dish.isSpicy === true) return true;
+  const level = Number(dish.spice_level ?? dish.spiceLevel ?? 0);
+  if (level > 0) return true;
+  const blob = dishSearchBlob(dish);
+  return blob.includes('spicy') || blob.includes('chili') || blob.includes('chilli');
+}
+
+function isSignatureDish(dish) {
+  return Boolean(
+    dish.is_signature ||
+      dish.isSignature ||
+      dish.isChefsPick ||
+      dish.is_featured ||
+      dish.isFeatured
+  );
+}
 
 export const DiningPage = () => {
   const navigate = useNavigate();
-  const { addToast, t, currency, user, bookings, localize } = useApp();
-  const { diningVenues: cmsVenues, loading: cmsLoading } = useWebsiteContent();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeDietary, setActiveDietary] = useState('all');
+  const { addToast, t, currency, user, bookings, localize, language, bookingDraft } = useApp();
+  const { diningVenues: cmsVenues, loading: cmsLoading, grouped } = useWebsiteContent();
+  const { branches, loading: branchesLoading } = useBranches({ per_page: 50 });
+
+  const categoryFromUrl = searchParams.get('category') || 'all';
+
+  const diningBranches = useMemo(
+    () => branches.filter((b) => b.hasDining !== false),
+    [branches]
+  );
+
+  const activeBranchId = useMemo(() => {
+    const fromUrl = searchParams.get('branch_id');
+    if (fromUrl) return String(fromUrl);
+    if (bookingDraft?.branchId) return String(bookingDraft.branchId);
+    return 'all';
+  }, [searchParams, bookingDraft?.branchId]);
+
+  const selectedBranch = useMemo(
+    () => branches.find((b) => String(b.id) === String(activeBranchId)),
+    [branches, activeBranchId]
+  );
+
+  const {
+    categories: foodCategories,
+    menuItems,
+    loading: menuLoading,
+    error: menuError,
+    reload: reloadMenu,
+  } = useDiningMenu({
+    branchId: activeBranchId,
+    strictBranch: activeBranchId !== 'all',
+  });
 
   const {
     items: cartItems,
@@ -40,8 +112,13 @@ export const DiningPage = () => {
   } = useDiningCart();
 
   const cmsVenueList = useMemo(
-    () => pickMarketingList(cmsVenues, cmsLoading, []),
+    () => resolveLiveMarketingList(cmsVenues, cmsLoading).items,
     [cmsVenues, cmsLoading]
+  );
+
+  const diningSpace = useMemo(
+    () => selectDiningSpaceContent(grouped, { t, language }),
+    [grouped, t, language]
   );
 
   const venueCatalog = useMemo(() => {
@@ -63,32 +140,29 @@ export const DiningPage = () => {
     return DINING_RESTAURANTS.map((r) => ({ ...r, image: null, cuisine: '', description: '', hours: '', priceLevel: '' }));
   }, [cmsVenueList, localize]);
 
-  const [restaurantId, setRestaurantId] = useState(DINING_RESTAURANTS[0].id);
+  const diningShareImage = useMemo(() => {
+    const fromVenue = venueCatalog.find((v) => v.image)?.image;
+    if (fromVenue) return resolveActivityImage(fromVenue) || fromVenue;
+    return resolveActivityImage(DINING_PAGE_IMAGES.hero) || undefined;
+  }, [venueCatalog]);
 
-  useEffect(() => {
-    if (venueCatalog.length > 0 && !venueCatalog.some((v) => v.id === restaurantId)) {
-      setRestaurantId(venueCatalog[0].id);
-    }
-  }, [venueCatalog, restaurantId]);
-  const [lunchTime, setLunchTime] = useState('12:00');
-  const [dinnerTime, setDinnerTime] = useState('19:30');
+  useDocumentMeta({
+    title: t('dining.pageTitle', 'Gastronomy by the Sea & Forest'),
+    description: t(
+      'dining.pageSubtitle',
+      'Savor wild Andaman seafood, royal court recipes, and hand-foraged botanical cocktails.'
+    ),
+    canonicalPath: `${location.pathname}${location.search}`,
+    ogImage: diningShareImage,
+  });
 
-  const scrollToId = useCallback((id) => {
-    const el = document.getElementById(id);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
-
-  useEffect(() => {
-    if (window.location.hash === '#table-reservation') {
-      scrollToId('table-reservation');
-    }
-  }, [scrollToId]);
+  const scrollToId = useHashScroll(['table-reservation', 'menu-section']);
 
   const handleAddToCart = useCallback(
-    (dishId) => {
-      const added = addToCart(dishId);
+    (dish) => {
+      const added = addToCart(dish);
       if (added) {
-        addToast?.(t('dining.addedToCart', 'Added to your order'), 'success');
+        addToast?.(t('dining.addedToCart', 'Added to your order'), 'success', 1500);
       }
     },
     [addToCart, addToast, t]
@@ -103,12 +177,105 @@ export const DiningPage = () => {
     bookings,
   });
 
-  const dishCategories = DISH_CATEGORIES.map((cat) => ({
-    ...cat,
-    label: t(`dining.category.${cat.id}`, cat.label),
-  }));
+  const liveMenuDishes = useMemo(
+    () => menuItems.filter((d) => d.isAvailable !== false),
+    [menuItems]
+  );
+
+  const dishCategories = useMemo(() => {
+    const allLabel = t('dining.category.all', 'All');
+    const fromApi = foodCategories.map((cat) => ({
+      id: String(cat.id),
+      label: cat.name,
+    }));
+    return [{ id: 'all', label: allLabel }, ...fromApi];
+  }, [foodCategories, t]);
+
+  const resolveCategoryLabel = useCallback(
+    (dish) => dish.categoryLabel || dish.categoryName || '',
+    []
+  );
+
+  const filteredDishes = useMemo(() => {
+    let list = liveMenuDishes;
+
+    if (categoryFromUrl !== 'all') {
+      list = list.filter(
+        (item) =>
+          String(item.food_category_id || item.categoryId || item.category) === String(categoryFromUrl)
+      );
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (item) =>
+          item.name?.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q)
+      );
+    }
+
+    if (activeDietary === 'vegetarian') list = list.filter(isVegetarianDish);
+    if (activeDietary === 'spicy') list = list.filter(isSpicyDish);
+    if (activeDietary === 'signature') list = list.filter(isSignatureDish);
+
+    return list;
+  }, [liveMenuDishes, categoryFromUrl, searchQuery, activeDietary]);
+
+  useEffect(() => {
+    const known = dishCategories.some((c) => c.id === categoryFromUrl);
+    if (!known && categoryFromUrl !== 'all') {
+      const params = new URLSearchParams(searchParams);
+      params.delete('category');
+      setSearchParams(params, { replace: true });
+    }
+  }, [dishCategories, categoryFromUrl, searchParams, setSearchParams]);
+
+  const handleBranchChange = useCallback(
+    (newBranchId) => {
+      const params = new URLSearchParams(searchParams);
+      params.set('branch_id', newBranchId === 'all' ? 'all' : String(newBranchId));
+      params.delete('category');
+      setSearchParams(params);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const handleCategoryChange = useCallback(
+    (catId) => {
+      const params = new URLSearchParams(searchParams);
+      if (catId === 'all') {
+        params.delete('category');
+      } else {
+        params.set('category', String(catId));
+      }
+      setSearchParams(params);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const handleResetFilters = useCallback(() => {
+    setSearchQuery('');
+    setActiveDietary('all');
+    const params = new URLSearchParams(searchParams);
+    params.delete('category');
+    setSearchParams(params);
+  }, [searchParams, setSearchParams]);
+
+  const handleViewDish = useCallback(
+    (dish) => {
+      const params = new URLSearchParams();
+      if (activeBranchId) params.set('branch_id', String(activeBranchId));
+      const query = params.toString();
+      navigate(`${ROUTES.menuDetail(dish.id)}${query ? `?${query}` : ''}`);
+    },
+    [activeBranchId, navigate]
+  );
 
   return (
+    <PageDataGate
+      loading={cmsLoading || branchesLoading || menuLoading}
+      message={t('dining.loadingMenu', 'Setting the table…')}
+    >
     <div className="w-full bg-bg relative">
       <CardlistSummaryOrder
         items={cartItems}
@@ -120,7 +287,6 @@ export const DiningPage = () => {
         onCheckoutConfirm={handleCheckoutConfirm}
         onCartClear={clearCart}
         checkoutLoading={checkoutLoading}
-        canChargeToRoom={Boolean(activeBooking)}
         total={cartTotal}
         totalCount={totalCount}
       />
@@ -133,9 +299,9 @@ export const DiningPage = () => {
           'Mark the season and Khmer classics, explore the way Cambodia eats.'
         )}
         bookLabel={t('dining.bookTable', 'Book a table')}
-        menuLabel={t('dining.viewMenu', 'View the menu')}
+        menuLabel={t('dining.browseFullMenu', 'Browse Full Menu')}
         onBookTable={() => scrollToId('table-reservation')}
-        onViewMenu={() => navigate(ROUTES.menuList)}
+        onViewMenu={() => scrollToId('menu-section')}
       />
 
       {cmsVenueList.length > 0 && (
@@ -187,44 +353,67 @@ export const DiningPage = () => {
         </section>
       )}
 
-      <DiningQuickFilters
-        restaurants={venueCatalog.map((v) => ({ id: v.id, label: v.label }))}
-        restaurantId={restaurantId}
-        lunchTime={lunchTime}
-        dinnerTime={dinnerTime}
-        onRestaurantChange={setRestaurantId}
-        onLunchTimeChange={setLunchTime}
-        onDinnerTimeChange={setDinnerTime}
-        restaurantLabel={t('dining.quickRestaurant', 'Restaurant')}
-        lunchLabel={t('dining.lunchTitle', 'Lunch')}
-        dinnerLabel={t('dining.dinnerTitle', 'Dinner')}
+      <DiningLocationBar
+        activeBranchId={activeBranchId}
+        selectedBranch={selectedBranch}
+        diningBranches={diningBranches}
+        allBranches={branches}
+        onBranchChange={handleBranchChange}
+        t={t}
       />
 
-      <PopularDishes
-        dishes={popularDishes}
+      <UnifiedMenuGrid
+        branchId={activeBranchId}
+        activeBranch={selectedBranch}
         categories={dishCategories}
+        activeCategory={categoryFromUrl}
+        onCategoryChange={handleCategoryChange}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        activeDietary={activeDietary}
+        onDietaryChange={setActiveDietary}
+        dishes={filteredDishes}
         currency={currency}
+        language={language}
         t={t}
-        pageSize={DINING_POPULAR_PAGE_SIZE}
-        onReserve={() => scrollToId('table-reservation')}
+        loading={menuLoading}
+        menuEmpty={!menuLoading && !menuError && liveMenuDishes.length === 0}
         onAddToCart={handleAddToCart}
+        onViewDish={handleViewDish}
+        resolveCategoryLabel={resolveCategoryLabel}
+        onResetFilters={handleResetFilters}
       />
+
+      {menuError && (
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 pb-8">
+          <ErrorState
+            title={t('dining.menuLoadError', 'Unable to load menu')}
+            message={menuError}
+            onRetry={reloadMenu}
+            retryText={t('common.tryAgain', 'Try Again')}
+          />
+        </div>
+      )}
 
       <RestaurantSpace
-        photos={DINING_SPACE_GALLERY}
-        eyebrow={t('dining.spaceEyebrow', 'Ambiance')}
-        title={t('dining.theSpace', 'The space')}
-        subtitle={t(
-          'dining.theSpaceDesc',
-          'Open-air pavilions, teak terraces, and candlelit salons framed by ocean breeze and tropical gardens.'
-        )}
+        photos={diningSpace.photos?.length ? diningSpace.photos : DINING_SPACE_GALLERY}
+        eyebrow={diningSpace.eyebrow}
+        title={diningSpace.title}
+        subtitle={diningSpace.subtitle}
+        closeLabel={t('common.close', 'Close')}
       />
 
-      <CustomerReviews summary={DINING_RATING_SUMMARY} t={t} />
+      <DiningReviewsSection t={t} language={language} user={user} />
 
-      <ReservationCTA t={t} addToast={addToast} />
+      <ReservationCTA
+        t={t}
+        addToast={addToast}
+        activeBranchId={activeBranchId !== 'all' ? activeBranchId : undefined}
+        activeBranchName={selectedBranch?.name}
+      />
 
-      <div className="pb-24" />
+      <div className="pb-page-safe" />
     </div>
+    </PageDataGate>
   );
 };

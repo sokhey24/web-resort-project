@@ -15,6 +15,7 @@ class ContactInquiryResource extends JsonResource
             'guest_email' => $this->guest_email,
             'guest_phone' => $this->guest_phone,
             'resort_name' => $this->resort_name,
+            'branch_id' => $this->branch_id,
             'subject' => $this->subject,
             'message' => $this->message,
             'status' => $this->status,

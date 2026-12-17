@@ -83,6 +83,8 @@ class ReviewController extends Controller
 
     public function updateCustomer(UpdateCustomerReviewRequest $request, Review $review): JsonResponse
     {
+        $this->authorize('update', $review);
+
         $review = $this->reviews->updateCustomerReview(
             $review,
             $request->user(),

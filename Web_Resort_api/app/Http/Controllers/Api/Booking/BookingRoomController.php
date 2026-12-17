@@ -59,17 +59,42 @@ class BookingRoomController extends Controller
         $booking = Booking::findOrFail($bookingRoom->booking_id);
         $this->bookings->assertAccessible($booking, $request->user());
 
-        $roomIds = $booking->rooms()->pluck('rooms.id')
-            ->reject(fn ($id) => (int) $id === (int) $bookingRoom->room_id)
-            ->values()->all();
-
-        if ($roomIds === []) {
-            return response()->json([
-                'errors' => ['message' => 'A booking must keep at least one room. Cancel the booking instead.'],
-            ], 422);
+        try {
+            $booking = $this->bookings->removeRoomsFromBooking(
+                $booking,
+                [(int) $bookingRoom->room_id],
+                $request->user()
+            );
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['errors' => $e->errors()], 422);
         }
 
-        $booking = $this->bookings->updateBooking($booking, ['room_ids' => $roomIds], $request->user());
+        return response()->json(['data' => $booking->load('rooms.roomType')]);
+    }
+
+    /**
+     * Detach multiple rooms from one booking (inventory release is transactional).
+     */
+    public function removeMany(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'booking_id' => ['required', 'integer', 'exists:bookings,id'],
+            'room_ids' => ['required', 'array', 'min:1'],
+            'room_ids.*' => ['required', 'integer', 'exists:rooms,id'],
+        ]);
+
+        $booking = Booking::findOrFail($data['booking_id']);
+        $this->bookings->assertAccessible($booking, $request->user());
+
+        try {
+            $booking = $this->bookings->removeRoomsFromBooking(
+                $booking,
+                $data['room_ids'],
+                $request->user()
+            );
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['errors' => $e->errors()], 422);
+        }
 
         return response()->json(['data' => $booking->load('rooms.roomType')]);
     }

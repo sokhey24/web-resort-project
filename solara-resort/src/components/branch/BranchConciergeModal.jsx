@@ -72,11 +72,16 @@ export function BranchConciergeModal({ isOpen, onClose, branch, branchName }) {
             leftIcon={<MessageCircle className="w-4 h-4" />}
             onClick={() => {
               onClose();
+              const prefillMessage = t(
+                'branches.conciergeModal.contactPrefill',
+                'I would like concierge assistance regarding a stay at {name}.'
+              ).replace('{name}', branchName || branch?.name || '');
               navigate('/contact', {
                 state: {
                   branchId: branch?.id,
                   branchName,
-                  subject: t('branches.conciergeModal.inquirySubject', 'VIP stay inquiry'),
+                  subject: 'general',
+                  message: prefillMessage,
                 },
               });
             }}

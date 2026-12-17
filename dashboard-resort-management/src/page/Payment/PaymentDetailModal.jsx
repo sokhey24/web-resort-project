@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, Spin, message } from "antd";
-import { MdClose, MdPrint, MdPictureAsPdf, MdDownload, MdVisibility, MdQrCode } from "react-icons/md";
+import { MdClose, MdPrint, MdPictureAsPdf, MdDownload, MdVisibility, MdQrCode, MdCheckCircle, MdDelete } from "react-icons/md";
 import KhqrPaymentModal from "./KhqrPaymentModal";
 import { request } from "../../util/request";
 import { usePermission } from "../../util/usePermission";
@@ -8,10 +8,19 @@ import { fmtDateTime } from "../../util/fmtDateTime";
 import PaymentReceiptPreview from "./PaymentReceiptPreview";
 import PrintPortal from "./PrintPortal";
 import { guestCountLabel, normalizeDocumentRooms } from "./invoiceDocumentHelpers";
-import { bookingRoomLabel, roomSummary } from "./paymentHelpers";
+import {
+  bookingRoomLabel,
+  roomSummary,
+  effectivePaymentStatus,
+  paymentIsRefundable,
+  PAY_STATUS,
+} from "./paymentHelpers";
+import ReconcilePaymentDialog from "./ReconcilePaymentDialog";
+import useRole from "../../util/useRole";
 import { InvoiceRoomAccommodationSection, InvoiceRoomFeatures } from "./InvoiceRoomSections";
 import PaymentDetailResortInvoice from "./PaymentDetailResortInvoice";
 import { usePaymentReceipt } from "../../hooks/usePaymentReceipt";
+import RefundConfirmDialog from "./RefundConfirmDialog";
 
 // ── Helpers ────────────────────────────────────────────────────
 const fmtAmt = (v) =>
@@ -24,6 +33,7 @@ const STATUS_COLOR = {
   refunded:  "text-orange-500",
   cancelled: "text-gray-500",
   failed:    "text-red-500",
+  reconciliation_needed: "text-amber-500",
 };
 
 function InfoRow({ label, value, dark, colorCls }) {
@@ -49,15 +59,31 @@ function Section({ title, children, dark }) {
 }
 
 // ── Actions per status (plain function, not a hook) ──────────
-function getActions(status, can) {
-  const s = status?.toLowerCase();
+function getActions(payment, can, canReconcile, { includeView = true, includeReconcile = true, includeDelete = true } = {}) {
+  const s = effectivePaymentStatus(payment)?.toLowerCase();
   const actions = [];
-  if (can("payments.view"))   actions.push({ key: "view",     label: "View Receipt",         icon: <MdVisibility size={14} /> });
-  if (s === "paid") {
+  if (includeView && can("payments.view")) {
+    actions.push({ key: "view", label: "View Receipt", icon: <MdVisibility size={14} /> });
+  }
+
+  if (s === PAY_STATUS.RECONCILIATION_NEEDED) {
+    if (includeReconcile && canReconcile) {
+      actions.push({
+        key: "reconcile",
+        label: "Resolve Reconciliation / ផ្ទៀងផ្ទាត់ការទូទាត់",
+        icon: <MdCheckCircle size={14} />,
+      });
+    }
+  }
+
+  const showPaidTools = s === "paid" || (String(payment?.status).toLowerCase() === "paid" && s !== PAY_STATUS.RECONCILIATION_NEEDED);
+  if (showPaidTools) {
     if (can("payments.print")) actions.push({ key: "print",   label: "Print Receipt",        icon: <MdPrint size={14} /> });
     if (can("payments.pdf"))   actions.push({ key: "pdf",     label: "Generate PDF",         icon: <MdPictureAsPdf size={14} /> });
     if (can("payments.pdf"))   actions.push({ key: "download",label: "Download PDF",         icon: <MdDownload size={14} /> });
-    if (can("payments.refund")) actions.push({ key: "refund",  label: "Refund Payment",       icon: <MdClose size={14} /> });
+    if (paymentIsRefundable(payment) && can("payments.refund")) {
+      actions.push({ key: "refund",  label: "Refund Payment",       icon: <MdClose size={14} /> });
+    }
   }
   if (s === "partial") {
     if (can("payments.print")) actions.push({ key: "print",   label: "Print Partial Receipt", icon: <MdPrint size={14} /> });
@@ -75,14 +101,30 @@ function getActions(status, can) {
   if (s === "cancelled") {
     if (can("payments.print")) actions.push({ key: "print",   label: "Print Cancellation",   icon: <MdPrint size={14} /> });
   }
+  if (includeDelete && can("payments.delete")) {
+    actions.push({ key: "delete", label: "Delete Payment", icon: <MdDelete size={14} />, danger: true });
+  }
   return actions;
 }
 
 // ── ActionDropdown (exported for table row use) ────────────────
-export function ActionDropdown({ payment, dark, onView, onRefunded }) {
+export function ActionDropdown({
+  payment,
+  dark,
+  onView,
+  onRefunded,
+  onDelete,
+  compact = false,
+  omitKeys = [],
+}) {
   const [open, setOpen]     = useState(false);
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [refundBusy, setRefundBusy] = useState(false);
   const ref                 = useRef(null);
   const { can }             = usePermission();
+  const { isAdmin }         = useRole();
+  const canReconcile        = isAdmin || can("payments.reconcile");
   const { pdfBusy, generatePdf } = usePaymentReceipt();
 
   useEffect(() => {
@@ -97,16 +139,18 @@ export function ActionDropdown({ payment, dark, onView, onRefunded }) {
     if (key === "print") { onView(payment, "print"); return; }
 
     if (key === "refund") {
-      const amt = Number(payment?.breakdown?.paid ?? payment?.amount ?? 0);
-      if (!window.confirm(`Refund ${payment.payment_id} for $${amt.toFixed(2)}?`)) return;
-      message.loading({ content: "Processing refund…", key: "refund_row" });
-      const res = await request(`admin/payments/${payment.id}/refund`, "post", { refund_amount: amt });
-      if (res?.errors) {
-        message.error({ content: res.errors.message ?? "Refund failed.", key: "refund_row" });
-        return;
-      }
-      message.success({ content: "Refund processed.", key: "refund_row" });
-      onRefunded?.();
+      if (!paymentIsRefundable(payment)) return;
+      setRefundOpen(true);
+      return;
+    }
+
+    if (key === "reconcile") {
+      setReconcileOpen(true);
+      return;
+    }
+
+    if (key === "delete") {
+      onDelete?.(payment);
       return;
     }
 
@@ -118,38 +162,84 @@ export function ActionDropdown({ payment, dark, onView, onRefunded }) {
     }
   };
 
-  const actions = getActions(payment?.status, can);
+  const actions = getActions(payment, can, canReconcile, {
+    includeView: !omitKeys.includes("view"),
+    includeReconcile: !omitKeys.includes("reconcile"),
+    includeDelete: Boolean(onDelete) && !omitKeys.includes("delete"),
+  }).filter((a) => !omitKeys.includes(a.key));
   if (!actions.length) return <span className={`text-xs ${dark ? "text-gray-500" : "text-[#829AB1]"}`}>—</span>;
 
   const btnCls = dark
-    ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 transition-colors"
-    : "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-[#F5F8FC] text-[#486581] hover:bg-[#E8EEF4] disabled:opacity-40 transition-colors";
+    ? `inline-flex items-center justify-center gap-1 rounded-lg text-xs font-medium bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 transition-colors ${compact ? "w-8 h-8 p-0" : "px-2.5 py-1"}`
+    : `inline-flex items-center justify-center gap-1 rounded-lg text-xs font-medium bg-[#F5F8FC] text-[#486581] hover:bg-[#E8EEF4] disabled:opacity-40 transition-colors ${compact ? "w-8 h-8 p-0" : "px-2.5 py-1"}`;
+
+  const submitRefund = async ({ refund_amount, reason }) => {
+    setRefundBusy(true);
+    message.loading({ content: "Processing refund…", key: "refund_row" });
+    const res = await request(`admin/payments/${payment.id}/refund`, "post", { refund_amount, reason });
+    setRefundBusy(false);
+    if (res?.errors) {
+      message.error({ content: res.errors.message ?? "Refund failed.", key: "refund_row" });
+      return;
+    }
+    message.success({ content: "Refund processed.", key: "refund_row" });
+    setRefundOpen(false);
+    onRefunded?.();
+  };
 
   return (
-    <div className="relative" ref={ref}>
-      <button disabled={pdfBusy} onClick={() => setOpen((o) => !o)} className={btnCls}>
-        {pdfBusy ? <span className="animate-spin inline-block">⏳</span> : "Actions"}
-        <span className="ml-0.5 text-[10px]">▾</span>
-      </button>
+    <>
+      <div className="relative" ref={ref}>
+        <button
+          type="button"
+          disabled={pdfBusy}
+          onClick={() => setOpen((o) => !o)}
+          className={btnCls}
+          aria-label="More payment actions"
+        >
+          {pdfBusy ? <span className="animate-spin inline-block">⏳</span> : (compact ? "⋯" : "Actions")}
+          {!compact && <span className="ml-0.5 text-[10px]">▾</span>}
+        </button>
 
-      {open && (
-        <div className={`absolute right-0 z-50 mt-1 w-48 rounded-lg border shadow-xl overflow-hidden ${
-          dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]"
-        }`}>
-          {actions.map((a) => (
-            <button
-              key={a.key}
-              onClick={() => handleAction(a.key)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors ${
-                dark ? "text-gray-300 hover:bg-gray-700" : "text-[#486581] hover:bg-[#F5F8FC]"
-              }`}
-            >
-              {a.icon} {a.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+        {open && (
+          <div className={`absolute right-0 z-50 mt-1 w-48 rounded-lg border shadow-xl overflow-hidden ${
+            dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]"
+          }`}>
+            {actions.map((a) => (
+              <button
+                key={a.key}
+                onClick={() => handleAction(a.key)}
+                className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors ${
+                  dark ? "text-gray-300 hover:bg-gray-700" : "text-[#486581] hover:bg-[#F5F8FC]"
+                }`}
+              >
+                {a.icon} {a.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <RefundConfirmDialog
+        open={refundOpen}
+        payment={payment}
+        dark={dark}
+        loading={refundBusy}
+        onCancel={() => !refundBusy && setRefundOpen(false)}
+        onConfirm={submitRefund}
+      />
+
+      <ReconcilePaymentDialog
+        open={reconcileOpen}
+        payment={payment}
+        dark={dark}
+        onClose={() => setReconcileOpen(false)}
+        onResolved={() => {
+          setReconcileOpen(false);
+          onRefunded?.();
+        }}
+      />
+    </>
   );
 }
 
@@ -159,7 +249,10 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
   const [loading, setLoading] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   const [khqrOpen, setKhqrOpen] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
   const { can } = usePermission();
+  const { isAdmin } = useRole();
+  const canReconcile = isAdmin || can("payments.reconcile");
   const { pdfBusy, generatePdf, printReceipt } = usePaymentReceipt();
 
   useEffect(() => {
@@ -207,7 +300,8 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
     booking: p?.reference,
   });
   const isResortPayment = (p?.source ?? payment?.source ?? "resort") !== "restaurant";
-  const statusCls  = STATUS_COLOR[p?.status?.toLowerCase()] ?? "text-yellow-500";
+  const effectiveStatus = p ? effectivePaymentStatus(p) : null;
+  const statusCls  = STATUS_COLOR[effectiveStatus?.toLowerCase()] ?? STATUS_COLOR[p?.status?.toLowerCase()] ?? "text-yellow-500";
   const divider    = dark ? "border-gray-700" : "border-[#D9E2EC]";
   const modalBg    = dark ? "bg-gray-900"     : "bg-white";
   const titleCls   = dark ? "text-gray-100"   : "text-[#102A43]";
@@ -225,7 +319,7 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
         onCancel={onClose}
         footer={null}
         width={isResortPayment ? 820 : 700}
-        destroyOnClose
+        destroyOnHidden
         styles={{
           body:    { padding: 0 },
           content: { padding: 0, borderRadius: "12px", overflow: "hidden",
@@ -251,6 +345,17 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
                   }`}
                 >
                   <MdQrCode size={14} /> Resume KHQR
+                </button>
+              )}
+              {canReconcile && p && effectiveStatus === PAY_STATUS.RECONCILIATION_NEEDED && (
+                <button
+                  type="button"
+                  onClick={() => setReconcileOpen(true)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    dark ? "bg-amber-900/40 text-amber-300 hover:bg-amber-900/60" : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  }`}
+                >
+                  <MdCheckCircle size={14} /> Reconcile
                 </button>
               )}
               {can("payments.print") && p && (
@@ -298,7 +403,15 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
                 <div>
                   <Section title="Payment Information" dark={dark}>
                     <InfoRow label="Payment ID"      value={p.payment_id}                                                    dark={dark} />
-                    <InfoRow label="Status"          value={p.status?.replace(/\b\w/g, (c) => c.toUpperCase())}              dark={dark} colorCls={statusCls} />
+                    <InfoRow
+                      label="Status"
+                      value={effectiveStatus?.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                      dark={dark}
+                      colorCls={statusCls}
+                    />
+                    {p.reconciliation_reason && (
+                      <InfoRow label="Reconciliation" value={p.reconciliation_reason} dark={dark} colorCls="text-amber-500" />
+                    )}
                     <InfoRow label="Date"            value={p.paid_at ? new Date(p.paid_at).toLocaleDateString("en-US", { day: "2-digit", month: "short", year: "numeric" }) : "—"} dark={dark} />
                     <InfoRow label="Time"            value={p.paid_at ? new Date(p.paid_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"} dark={dark} />
                     <InfoRow label="Amount"          value={fmtAmt(p.amount)}                                                dark={dark} />
@@ -421,6 +534,17 @@ export default function PaymentDetailModal({ payment, open, onClose, dark, autoP
           </div>
         </div>
       </Modal>
+
+      <ReconcilePaymentDialog
+        open={reconcileOpen}
+        payment={p}
+        dark={dark}
+        onClose={() => setReconcileOpen(false)}
+        onResolved={() => {
+          setReconcileOpen(false);
+          onUpdated?.();
+        }}
+      />
 
       {khqrOpen && p?.reference && (
         <KhqrPaymentModal

@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { MdEdit, MdDelete, MdSearch, MdAdd, MdClose, MdPerson } from "react-icons/md";
 import { request } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
-import { Button } from "antd";
+import { Button, Modal, message } from "antd";
 import usePermission from "../../util/usePermission";
+import { useBranchStore } from "../../store/useBranchStore";
+import { withBranchScope } from "../../util/withBranchScope";
 
 const PAGE_SIZE = 8;
 
@@ -22,12 +24,41 @@ function BadgeStatus({ status, dark }) {
   );
 }
 
-function StaffModal({ staff, onClose, onSaved, dark }) {
+function resolveStaffBranchId(staff) {
+  const list = staff?.branches;
+  if (!Array.isArray(list) || !list.length) return "";
+  const primary = list.find((b) => b.pivot?.is_primary) ?? list[0];
+  return primary?.id != null ? String(primary.id) : "";
+}
+
+function primaryBranchLabel(user) {
+  const list = user?.branches;
+  if (!Array.isArray(list) || !list.length) return "All Branches";
+  const primary = list.find((b) => b.pivot?.is_primary) ?? list[0];
+  return primary?.name ?? "All Branches";
+}
+
+function StaffModal({ staff, onClose, onSaved, dark, branches, defaultBranchId }) {
   const isEdit = !!staff;
-  const [form, setForm] = useState(
+  const [form, setForm] = useState(() =>
     isEdit
-      ? { name: staff.name, email: staff.email, phone: staff.phone ?? "", status: staff.status, role: staff.roles?.[0]?.name ?? "restaurant_staff" }
-      : { name: "", email: "", phone: "", password: "", status: "active", role: "restaurant_staff" }
+      ? {
+          name: staff.name,
+          email: staff.email,
+          phone: staff.phone ?? "",
+          status: staff.status,
+          role: staff.roles?.[0]?.name ?? "restaurant_staff",
+          branch_id: resolveStaffBranchId(staff),
+        }
+      : {
+          name: "",
+          email: "",
+          phone: "",
+          password: "",
+          status: "active",
+          role: "restaurant_staff",
+          branch_id: defaultBranchId != null ? String(defaultBranchId) : "",
+        },
   );
   const [saving, setSaving] = useState(false);
   const [errs,   setErrs]   = useState({});
@@ -50,9 +81,15 @@ function StaffModal({ staff, onClose, onSaved, dark }) {
   const handleSave = async () => {
     if (!validate()) return;
     setSaving(true);
+    const payload = { ...form };
+    if (payload.branch_id === "" || payload.branch_id == null) {
+      delete payload.branch_id;
+    } else {
+      payload.branch_id = Number(payload.branch_id);
+    }
     const res = isEdit
-      ? await request(`restaurant/staff/${staff.id}`, "put", form)
-      : await request("restaurant/staff", "post", form);
+      ? await request(`restaurant/staff/${staff.id}`, "put", payload)
+      : await request("restaurant/staff", "post", payload);
     setSaving(false);
     if (res?.errors) { setErrs({ _: res.errors.message ?? "Failed to save." }); return; }
     if (res?.data)   { onSaved(); onClose(); }
@@ -104,6 +141,17 @@ function StaffModal({ staff, onClose, onSaved, dark }) {
             </select>
           </div>
           <div>
+            <label className={labelCls}>Assigned Branch</label>
+            <select value={form.branch_id} onChange={set("branch_id")} className={inputCls("branch_id")}>
+              <option value="">— Select branch —</option>
+              {branches.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.city ? `${b.name} (${b.city})` : b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
             <label className={labelCls}>Status</label>
             <select value={form.status} onChange={set("status")} className={inputCls("status")}>
               <option value="active">Active</option>
@@ -131,6 +179,9 @@ function StaffModal({ staff, onClose, onSaved, dark }) {
 export default function RestaurantStaff() {
   const dark = useDarkMode();
   const { can } = usePermission();
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
+  const branches = useBranchStore((s) => s.branches);
+  const fetchBranches = useBranchStore((s) => s.fetchBranches);
   const [staff,   setStaff]   = useState([]);
   const [loading, setLoading] = useState(true);
   const [search,  setSearch]  = useState("");
@@ -140,19 +191,41 @@ export default function RestaurantStaff() {
 
   const load = () => {
     setLoading(true);
-    request("restaurant/staff", "get").then(res => {
+    const url = withBranchScope("restaurant/staff", selectedBranchId);
+    request(url, "get").then((res) => {
       setStaff(Array.isArray(res?.data) ? res.data : []);
       setLoading(false);
     }).catch(() => setLoading(false));
   };
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!branches.length) fetchBranches();
+  }, [branches.length, fetchBranches]);
 
-  const handleDelete = async (id) => {
-    if (!window.confirm("Delete this staff member?")) return;
-    await request(`restaurant/staff/${id}`, "delete");
+  useEffect(() => {
+    setPage(1);
     load();
+  }, [selectedBranchId]);
+
+  const handleDelete = (member) => {
+    const label = member?.name ?? member?.email ?? `Staff #${member?.id}`;
+    Modal.confirm({
+      title: "Delete staff member?",
+      content: `Permanently remove "${label}" from restaurant staff? This action is irreversible.`,
+      okText: "Delete staff",
+      okType: "danger",
+      cancelText: "Cancel",
+      centered: true,
+      onOk: async () => {
+        const res = await request(`restaurant/staff/${member.id}`, "delete");
+        if (res?.errors) {
+          message.error(res.errors.message ?? "Unable to delete staff member.");
+          return;
+        }
+        message.success("Staff member removed.");
+        load();
+      },
+    });
   };
 
   const filtered = useMemo(() => {
@@ -215,6 +288,7 @@ export default function RestaurantStaff() {
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider w-12 ${thText}`}>No.</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Staff</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Role</th>
+                <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Branch</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Phone</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Status</th>
                 <th className={`px-4 py-3 text-center text-xs font-medium uppercase tracking-wider ${thText}`}>Action</th>
@@ -222,9 +296,9 @@ export default function RestaurantStaff() {
             </thead>
             <tbody className={`${tbody} divide-y`}>
               {loading ? (
-                <tr><td colSpan={6} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
+                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
               ) : pageItems.length === 0 ? (
-                <tr><td colSpan={6} className={`py-16 text-center text-sm ${subText}`}>No staff found</td></tr>
+                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>No staff found</td></tr>
               ) : pageItems.map((s, idx) => (
                 <tr key={s.id} className={`transition-colors ${rowHover}`}>
                   <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
@@ -242,6 +316,13 @@ export default function RestaurantStaff() {
                   <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>
                     {s.roles?.[0]?.display_name ?? s.roles?.[0]?.name ?? "—"}
                   </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ring-1 ${
+                      dark ? "bg-gray-700/80 text-gray-200 ring-gray-600" : "bg-[#F5F8FC] text-[#486581] ring-[#D9E2EC]"
+                    }`}>
+                      {primaryBranchLabel(s)}
+                    </span>
+                  </td>
                   <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{s.phone ?? "—"}</td>
                   <td className="px-6 py-4 whitespace-nowrap"><BadgeStatus status={s.status} dark={dark} /></td>
                   <td className="px-4 py-4">
@@ -255,7 +336,7 @@ export default function RestaurantStaff() {
                         </Button>
                       )}
                       {can("restaurant.staff.delete") && (
-                        <Button onClick={() => handleDelete(s.id)}
+                        <Button onClick={() => handleDelete(s)}
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium ${
                             dark ? "bg-red-900/40 text-red-400 hover:bg-red-900/70" : "bg-red-50 text-red-600 hover:bg-red-100"
                           }`}>
@@ -291,6 +372,8 @@ export default function RestaurantStaff() {
           onClose={() => { setEditing(null); setAdding(false); }}
           onSaved={load}
           dark={dark}
+          branches={branches}
+          defaultBranchId={selectedBranchId}
         />
       )}
     </div>

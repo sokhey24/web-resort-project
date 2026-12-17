@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\EmailVerificationOtp;
 use App\Models\PasswordResetOtp;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -15,10 +16,29 @@ Schedule::call(function () {
         $q->where('used', true)
           ->orWhere('expires_at', '<', now()->subHours(24));
     })->delete();
+
+    EmailVerificationOtp::where(function ($q) {
+        $q->where('is_used', true)
+          ->orWhere('expires_at', '<', now()->subHours(24));
+    })->delete();
 })->hourly()->name('cleanup-expired-otps')->withoutOverlapping();
 
+Schedule::command('bookings:expire-checkout-holds')
+    ->everyFiveMinutes()
+    ->name('expire-checkout-holds')
+    ->withoutOverlapping();
+
+Schedule::command('dining:expire-unpaid-orders --minutes=60')
+    ->everyTenMinutes()
+    ->name('expire-unpaid-food-orders')
+    ->withoutOverlapping();
+
+Schedule::command('notifications:prune --days=60 --inactive-days=90')
+    ->weekly()
+    ->name('prune-notifications')
+    ->withoutOverlapping();
+
 /*
-| Night audit — operational close (default 00:05 in NIGHT_AUDIT_TIMEZONE).
 | Requires a system cron: * * * * * php /path/to/artisan schedule:run
 */
 Schedule::command('resort:night-audit')

@@ -7,6 +7,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class CustomerLoyalty extends Model
 {
+    public const TIER_BRONZE = 'Bronze';
+
+    public const TIER_SILVER = 'Silver';
+
+    public const TIER_GOLD = 'Gold';
+
+    public const TIER_PLATINUM = 'Platinum';
+
     protected $table = 'customer_loyalty';
 
     protected $fillable = [

@@ -15,13 +15,22 @@ class FoodCategoryResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'image' => $this->image,
-            'menu_items_count' => $this->when(isset($this->menu_items_count), (int) $this->menu_items_count),
+            'menu_items_count' => $this->when(
+                isset($this->menu_items_count) || isset($this->active_menu_items_count),
+                (int) ($this->active_menu_items_count ?? $this->menu_items_count ?? 0)
+            ),
+            'active_menu_items_count' => $this->when(
+                $customerCatalog && isset($this->active_menu_items_count),
+                (int) $this->active_menu_items_count
+            ),
             'branch' => $this->whenLoaded('branch', fn () => $customerCatalog
                 ? ['name' => $this->branch?->name]
                 : BranchResource::make($this->branch)->resolve()),
         ];
 
-        if (! $customerCatalog) {
+        if ($customerCatalog) {
+            $data['branch_id'] = $this->branch_id;
+        } else {
             $data['resort_id'] = $this->resort_id;
             $data['branch_id'] = $this->branch_id;
             $data['status'] = $this->status;

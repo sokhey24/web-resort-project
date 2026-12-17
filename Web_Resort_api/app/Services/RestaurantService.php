@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Booking;
+use App\Models\Coupon;
 use App\Models\FoodOrder;
 use App\Models\FoodOrderItem;
 use App\Models\MenuItem;
@@ -10,18 +11,24 @@ use App\Models\Payment;
 use App\Models\RestaurantBill;
 use App\Models\RestaurantTable;
 use App\Models\User;
+use App\Scopes\BranchScope;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
-class RestaurantService
+class RestaurantService 
 {
+    /** Methods paid online before the kitchen starts; anything else is collected on delivery or billed. */
+    private const ONLINE_PAYMENT_METHODS = ['card', 'khqr'];
+
     public function __construct(
         protected PaymentService $payments,
         protected FolioService $folios,
         protected BookingService $bookings,
         protected KhqrQrImageService $khqrImages,
+        protected CouponService $coupons,
     ) {}
 
     public function createOrder(array $data): FoodOrder
@@ -46,6 +53,8 @@ class RestaurantService
 
             return $order->fresh(['orderItems']);
         });
+
+        app(NotificationService::class)->onFoodOrderPlaced($order->id);
 
         return $order;
     }
@@ -80,10 +89,29 @@ class RestaurantService
         }
 
         $lines = $this->buildLinesFromInput($data['items'] ?? []);
-        $totals = $this->calculateTotals($lines['subtotal']);
         $branchId = $lines['branch_id'] ?? $booking?->branch_id;
+        $coupon = null;
+        $discountAmount = 0.0;
+        $netCents = (int) round($lines['subtotal'] * 100);
 
-        $order = DB::transaction(function () use ($user, $data, $booking, $lines, $totals, $branchId) {
+        if (! empty($data['coupon_code'])) {
+            $coupon = $this->coupons->resolve(
+                $data['coupon_code'],
+                $netCents,
+                'restaurant',
+                $branchId ? (int) $branchId : null,
+                $user->id
+            );
+            $discountAmount = round($this->coupons->discountCentsFor($coupon, $netCents) / 100, 2);
+        }
+
+        $totals = $this->calculateTotals($lines['subtotal'], $discountAmount);
+
+        if ($data['payment_method'] === 'card') {
+            $this->assertCardPayable((float) $totals['total']);
+        }
+
+        $order = DB::transaction(function () use ($user, $data, $booking, $lines, $totals, $branchId, $coupon, $discountAmount) {
             $order = $this->createOrderRecord([
                 'user_id' => $user->id,
                 'booking_id' => $booking?->id,
@@ -93,17 +121,32 @@ class RestaurantService
                 'fulfillment_type' => $data['fulfillment_type'],
                 'payment_method' => $data['payment_method'],
                 'client_request_id' => $data['client_request_id'] ?? null,
+                'coupon_id' => $coupon?->id,
+                'discount_amount' => $discountAmount,
             ], $totals);
 
             $this->persistLines($order, $lines['lines']);
+
+            if ($coupon) {
+                $this->coupons->recordUsage($coupon, $user->id, null, $order->id, $discountAmount);
+            }
 
             if ($data['payment_method'] === 'charge_to_room' && $booking) {
                 $this->createRoomChargeRecords($order, $booking);
                 $this->folios->importFoodOrderCharge($order->fresh(), $booking);
             }
 
+            if (in_array($data['payment_method'], ['cash', 'charge_to_room'], true)) {
+                $order->update(['status' => 'preparing']);
+            }
+
             return $order->fresh(['orderItems']);
         });
+
+        // Prepaid (card / KHQR) orders reach the kitchen when payment settles, not while unpaid.
+        if (! $this->awaitsOnlinePayment($order)) {
+            $this->announceToKitchen($order->id);
+        }
 
         return $this->wrapGuestOrderResponse($order, $user, $data['payment_method']);
     }
@@ -190,21 +233,18 @@ class RestaurantService
     }
 
     /**
-     * @return array{subtotal: float, tax: float, service_charge: float, total: float}
+     * F&B totals honour admin tax/service rates and inclusive vs exclusive menu pricing.
+     *
+     * @return array{subtotal: float, tax: float, service_charge: float, total: float, tax_rate?: float, service_charge_rate?: float, tax_inclusive?: bool}
      */
-    protected function calculateTotals(float $subtotal): array
+    protected function assertCardPayable(float $total): void
     {
-        $taxRate = (float) config('pricing.tax_rate', 0.10);
-        $serviceRate = (float) config('pricing.service_charge_rate', 0.10);
-        $tax = round($subtotal * $taxRate, 2);
-        $service = round($subtotal * $serviceRate, 2);
+        app(StripePaymentService::class)->assertChargeable($total);
+    }
 
-        return [
-            'subtotal' => round($subtotal, 2),
-            'tax' => $tax,
-            'service_charge' => $service,
-            'total' => round($subtotal + $tax + $service, 2),
-        ];
+    protected function calculateTotals(float $subtotal, float $discountAmount = 0.0): array
+    {
+        return app(PricingService::class)->diningTotals($subtotal, $discountAmount);
     }
 
     protected function createOrderRecord(array $meta, array $totals): FoodOrder
@@ -224,6 +264,14 @@ class RestaurantService
             'payment_method' => $meta['payment_method'] ?? null,
             'client_request_id' => $meta['client_request_id'] ?? null,
         ];
+
+        if (Schema::hasColumn('food_orders', 'discount_amount')) {
+            $payload['discount_amount'] = $meta['discount_amount'] ?? $totals['discount_amount'] ?? 0;
+        }
+
+        if (Schema::hasColumn('food_orders', 'coupon_id') && ! empty($meta['coupon_id'])) {
+            $payload['coupon_id'] = $meta['coupon_id'];
+        }
 
         if (Schema::hasColumn('food_orders', 'branch_id') && ! empty($meta['branch_id'])) {
             $payload['branch_id'] = $meta['branch_id'];
@@ -315,6 +363,9 @@ class RestaurantService
         if ($paymentMethod === 'khqr') {
             $payment = $this->payments->initiateFoodOrderKhqr($order, $user);
             $qrPayload = (string) $payment->qr_payload;
+            $seconds = $payment->expires_at
+                ? max(0, (int) $payment->expires_at->diffInSeconds(now()))
+                : (int) config('services.bakong.qr_ttl_seconds', 300);
             $payload['khqr'] = [
                 'payment_id' => $payment->payment_id,
                 'id' => $payment->id,
@@ -325,9 +376,122 @@ class RestaurantService
                 'qr_payload' => $qrPayload,
                 'qr_svg' => $qrPayload !== '' ? $this->khqrImages->svg($qrPayload) : '',
                 'expires_at' => $payment->expires_at?->toIso8601String(),
+                'seconds_remaining' => $seconds,
             ];
         }
 
         return $payload;
+    }
+
+    /**
+     * After KHQR funds are verified, advance the kitchen queue for the linked food order.
+     */
+    public function settleFoodOrderKhqrPayment(Payment $payment): void
+    {
+        $payment->loadMissing('payable');
+        $order = $payment->payable;
+
+        if (! $order instanceof FoodOrder) {
+            return;
+        }
+
+        if ($order->status === 'cancelled') {
+            // Funds captured after the order expired or was cancelled: finance must refund or revive it.
+            $payment->update([
+                'needs_reconciliation' => true,
+                'reconciliation_reason' => 'Payment received for cancelled food order '.($order->order_code ?: '#'.$order->id),
+            ]);
+            Log::warning('Food order paid after cancellation', ['food_order_id' => $order->id, 'payment_id' => $payment->id]);
+
+            return;
+        }
+
+        if ($order->status !== 'pending') {
+            return;
+        }
+
+        $patch = [
+            'status' => 'preparing',
+        ];
+        if (Schema::hasColumn('food_orders', 'paid_at')) {
+            $patch['paid_at'] = now();
+        }
+
+        $order->update($patch);
+
+        $orderId = $order->id;
+        DB::afterCommit(fn () => $this->announceToKitchen($orderId));
+    }
+
+    /**
+     * Cancel card / KHQR orders that were never paid, so abandoned checkouts do not linger as pending.
+     * Card orders are checked against Stripe first: a captured intent is settled, never cancelled.
+     *
+     * @return int orders cancelled
+     */
+    public function expireAbandonedOnlineOrders(int $minutes = 60): int
+    {
+        $cutoff = now()->subMinutes(max(1, $minutes));
+        $expired = 0;
+
+        FoodOrder::withoutGlobalScope(BranchScope::class)
+            ->where('status', 'pending')
+            ->whereIn('payment_method', self::ONLINE_PAYMENT_METHODS)
+            ->when(Schema::hasColumn('food_orders', 'paid_at'), fn ($q) => $q->whereNull('paid_at'))
+            ->where('created_at', '<', $cutoff)
+            ->chunkById(100, function ($orders) use (&$expired) {
+                foreach ($orders as $order) {
+                    if ($this->expireAbandonedOnlineOrder($order)) {
+                        $expired++;
+                    }
+                }
+            });
+
+        return $expired;
+    }
+
+    protected function expireAbandonedOnlineOrder(FoodOrder $order): bool
+    {
+        if ($order->payment_method === 'card'
+            && ! app(StripePaymentService::class)->releaseAbandonedFoodOrderIntents($order)) {
+            return false;
+        }
+
+        return DB::transaction(function () use ($order) {
+            $locked = FoodOrder::withoutGlobalScope(BranchScope::class)->whereKey($order->id)->lockForUpdate()->first();
+            if (! $locked || $locked->status !== 'pending' || $locked->paid_at) {
+                return false;
+            }
+
+            Payment::query()
+                ->where('reference_type', FoodOrder::class)
+                ->where('reference_id', $locked->id)
+                ->where('status', 'pending')
+                ->update(['status' => 'failed', 'note' => 'Expired: food order abandoned before payment']);
+
+            $locked->update(['status' => 'cancelled']);
+
+            if ($locked->coupon_id && ($coupon = Coupon::find($locked->coupon_id))) {
+                $this->coupons->releaseFoodOrderUsage($coupon, $locked->id);
+            }
+
+            return true;
+        });
+    }
+
+    protected function awaitsOnlinePayment(FoodOrder $order): bool
+    {
+        return $order->status === 'pending' && in_array($order->payment_method, self::ONLINE_PAYMENT_METHODS, true);
+    }
+
+    protected function announceToKitchen(int $orderId): void
+    {
+        $order = FoodOrder::withoutGlobalScope(BranchScope::class)->find($orderId);
+        if (! $order) {
+            return;
+        }
+
+        app(NotificationService::class)->onFoodOrderPlaced($order->id);
+        app(TelegramAlertService::class)->foodOrderPlaced($order);
     }
 }

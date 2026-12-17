@@ -1,8 +1,9 @@
 import React from 'react';
+import { MapPin } from 'lucide-react';
 import { Button } from '../ui/Button.jsx';
 import { StarRatingDisplay } from '../reviews/StarRating.jsx';
 import { FavoriteButton } from '../catalog/FavoriteButton.jsx';
-import { formatCurrency } from '../../util/currency.js';
+import { formatCurrency, formatMoneyUsd } from '../../util/currency.js';
 
 export function DishCard({
   dish,
@@ -18,6 +19,7 @@ export function DishCard({
   actionLabel,
   onAction,
   onOpen,
+  showBranchBadge = false,
 }) {
   const handleView = () => {
     if (onView) onView();
@@ -54,8 +56,18 @@ export function DishCard({
         )}
       </div>
       <div className="p-5 flex flex-col flex-1 gap-2">
-        {categoryLabel && (
-          <p className="text-[10px] uppercase tracking-wider text-gold font-medium">{categoryLabel}</p>
+        {(categoryLabel || (showBranchBadge && dish.branchName)) && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {categoryLabel ? (
+              <p className="text-[10px] uppercase tracking-wider text-gold font-medium">{categoryLabel}</p>
+            ) : null}
+            {showBranchBadge && dish.branchName ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-muted normal-case tracking-normal">
+                <MapPin className="w-3 h-3 shrink-0 text-gold/80" aria-hidden />
+                {dish.branchName}
+              </span>
+            ) : null}
+          </div>
         )}
         <div className="flex items-start justify-between gap-2">
           {onView || onOpen ? (
@@ -69,8 +81,11 @@ export function DishCard({
           ) : (
             <h3 className="text-base font-serif font-bold text-text leading-snug">{dish.name}</h3>
           )}
-          <span className="text-sm font-semibold text-primary shrink-0">
-            {formatCurrency(dish.price, currency)}
+          <span className="text-sm font-semibold text-primary shrink-0 text-right leading-tight">
+            <span className="block">{formatMoneyUsd(dish.price)}</span>
+            <span className="block text-[10px] font-medium text-muted">
+              {formatCurrency(dish.price, 'KHR')}
+            </span>
           </span>
         </div>
         {typeof dish.rating === 'number' && Number.isFinite(dish.rating) ? (

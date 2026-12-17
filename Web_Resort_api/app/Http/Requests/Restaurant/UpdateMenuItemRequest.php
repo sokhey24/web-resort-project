@@ -18,7 +18,13 @@ class UpdateMenuItemRequest extends FormRequest
             'name' => 'sometimes|string|max:255',
             'description' => 'nullable|string',
             'price' => 'sometimes|numeric|min:0',
+            'name_km' => 'nullable|string|max:255',
             'is_available' => 'sometimes|boolean',
+            'is_featured' => 'sometimes|boolean',
+            'is_vegetarian' => 'sometimes|boolean',
+            'is_spicy' => 'sometimes|boolean',
+            'is_chefs_pick' => 'sometimes|boolean',
+            'rating' => 'nullable|numeric|min:0|max:5',
             'status' => 'sometimes|in:active,inactive',
         ];
 

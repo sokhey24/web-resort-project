@@ -7,6 +7,8 @@ use App\Models\Review;
 use App\Models\Room;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ReviewService
@@ -93,6 +95,19 @@ class ReviewService
             });
         }
 
+        if (! empty($filters['room_id'])) {
+            $roomId = (int) $filters['room_id'];
+            $query->where(function ($q) use ($roomId) {
+                $q->where('room_id', $roomId)
+                    ->orWhereHas('booking.rooms', fn ($r) => $r->where('rooms.id', $roomId));
+            });
+        }
+
+        if (! empty($filters['room_type_id'])) {
+            $roomTypeId = (int) $filters['room_type_id'];
+            $query->whereHas('room', fn ($r) => $r->where('room_type_id', $roomTypeId));
+        }
+
         if (! empty($filters['date_from'])) {
             $query->whereDate('created_at', '>=', $filters['date_from']);
         }
@@ -140,53 +155,138 @@ class ReviewService
 
     public function createCustomerReview(User $user, array $data): Review
     {
-        $room = Room::query()->findOrFail($data['room_id']);
-        $booking = $this->resolveEligibleBookingForRoom($user, $room);
+        return DB::transaction(function () use ($user, $data) {
+            User::query()->whereKey($user->id)->lockForUpdate()->first();
 
-        $exists = Review::query()
+            $room = Room::query()->findOrFail($data['room_id']);
+            $bookingId = array_key_exists('booking_id', $data) && $data['booking_id'] !== null
+                ? (int) $data['booking_id']
+                : null;
+            $booking = $this->resolveEligibleBookingForRoom($user, $room, $bookingId);
+
+            $title = array_key_exists('title', $data) && $data['title'] !== null
+                ? trim(strip_tags((string) $data['title']))
+                : null;
+            if ($title === '') {
+                $title = null;
+            }
+
+            $comment = trim(strip_tags((string) ($data['comment'] ?? '')));
+            if ($comment === '') {
+                throw ValidationException::withMessages([
+                    'comment' => ['The comment field is required.'],
+                ]);
+            }
+
+            try {
+                return Review::create([
+                    'user_id' => $user->id,
+                    'booking_id' => $booking->id,
+                    'room_id' => $room->id,
+                    'resort_id' => $room->resort_id,
+                    'rating' => (int) $data['rating'],
+                    'title' => $title,
+                    'comment' => $comment,
+                    'status' => app(ReviewModerationConfig::class)->initialRoomReviewStatus(),
+                ]);
+            } catch (UniqueConstraintViolationException) {
+                throw ValidationException::withMessages([
+                    'room_id' => ['You have already reviewed this room for this stay.'],
+                ]);
+            }
+        });
+    }
+
+    public function resolveEligibleBookingForRoom(User $user, Room $room, ?int $bookingId = null): Booking
+    {
+        if ($bookingId !== null) {
+            $booking = Booking::query()
+                ->whereKey($bookingId)
+                ->where('user_id', $user->id)
+                ->whereIn('status', self::REVIEWABLE_BOOKING_STATUSES)
+                ->whereHas('rooms', fn ($q) => $q->where('rooms.id', $room->id))
+                ->first();
+
+            if (! $booking) {
+                throw ValidationException::withMessages([
+                    'booking_id' => ['This stay is not eligible for a room review.'],
+                ]);
+            }
+
+            if ($this->customerStayRoomReviewExists($user, $booking, $room)) {
+                throw ValidationException::withMessages([
+                    'room_id' => ['You have already reviewed this room for this stay.'],
+                ]);
+            }
+
+            return $booking;
+        }
+
+        $reviewedBookingIds = Review::query()
             ->where('user_id', $user->id)
-            ->where('booking_id', $booking->id)
             ->where('room_id', $room->id)
-            ->exists();
+            ->whereNotNull('booking_id')
+            ->pluck('booking_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
 
-        if ($exists) {
+        $bookingQuery = Booking::query()
+            ->where('user_id', $user->id)
+            ->whereIn('status', self::REVIEWABLE_BOOKING_STATUSES)
+            ->whereHas('rooms', fn ($q) => $q->where('rooms.id', $room->id));
+
+        if ($reviewedBookingIds !== []) {
+            $bookingQuery->whereNotIn('id', $reviewedBookingIds);
+        }
+
+        $booking = $bookingQuery->latest('check_out')->first();
+
+        if ($booking && $this->customerStayRoomReviewExists($user, $booking, $room)) {
             throw ValidationException::withMessages([
                 'room_id' => ['You have already reviewed this room for this stay.'],
             ]);
         }
 
-        return Review::create([
-            'user_id' => $user->id,
-            'booking_id' => $booking->id,
-            'room_id' => $room->id,
-            'resort_id' => $room->resort_id,
-            'rating' => (int) $data['rating'],
-            'title' => $data['title'] ?? null,
-            'comment' => $data['comment'],
-            'status' => 'pending',
-        ]);
-    }
-
-    public function resolveEligibleBookingForRoom(User $user, Room $room): Booking
-    {
-        $booking = Booking::query()
-            ->where('user_id', $user->id)
-            ->whereIn('status', self::REVIEWABLE_BOOKING_STATUSES)
-            ->whereHas('rooms', fn ($q) => $q->where('rooms.id', $room->id))
-            ->latest('check_out')
-            ->first();
-
         if (! $booking) {
+            $hasEligibleStay = Booking::query()
+                ->where('user_id', $user->id)
+                ->whereIn('status', self::REVIEWABLE_BOOKING_STATUSES)
+                ->whereHas('rooms', fn ($q) => $q->where('rooms.id', $room->id))
+                ->exists();
+
             throw ValidationException::withMessages([
-                'room_id' => ['You can only review a room from a completed stay that belongs to you.'],
+                'room_id' => [
+                    $hasEligibleStay
+                        ? 'You have already reviewed this room for this stay.'
+                        : 'You can only review a room from a completed stay that belongs to you.',
+                ],
             ]);
         }
 
         return $booking;
     }
 
+    protected function customerStayRoomReviewExists(User $user, Booking $booking, Room $room): bool
+    {
+        return Review::query()
+            ->where('user_id', $user->id)
+            ->where('booking_id', $booking->id)
+            ->where('room_id', $room->id)
+            ->exists();
+    }
+
     /**
-     * @return array{can_review: bool, rooms: list<array{room_id: int, room_number: string|null, room_type_name: string|null, already_reviewed: bool}>}
+     * @return array{
+     *     can_review: bool,
+     *     rooms: list<array{
+     *         room_id: int,
+     *         room_number: string|null,
+     *         room_type_name: string|null,
+     *         branch_id: int|null,
+     *         room_type_id: int|null,
+     *         already_reviewed: bool
+     *     }>
+     * }
      */
     public function bookingReviewEligibility(Booking $booking, User $user): array
     {
@@ -198,7 +298,18 @@ class ReviewService
             return ['can_review' => false, 'rooms' => []];
         }
 
-        $rooms = $booking->relationLoaded('rooms') ? $booking->rooms : $booking->rooms()->with('roomType')->get();
+        if ($booking->relationLoaded('rooms')) {
+            $booking->loadMissing([
+                'rooms.roomType',
+                'rooms.branch' => fn ($q) => $q->withoutGlobalScopes(),
+            ]);
+            $rooms = $booking->rooms;
+        } else {
+            $rooms = $booking->rooms()->with([
+                'roomType',
+                'branch' => fn ($q) => $q->withoutGlobalScopes(),
+            ])->get();
+        }
         $reviewedRoomIds = Review::query()
             ->where('user_id', $user->id)
             ->where('booking_id', $booking->id)
@@ -214,6 +325,8 @@ class ReviewService
                 'room_id' => $roomId,
                 'room_number' => $room->room_number,
                 'room_type_name' => $room->roomType?->name,
+                'branch_id' => $room->branch_id ? (int) $room->branch_id : null,
+                'room_type_id' => $room->room_type_id ? (int) $room->room_type_id : null,
                 'already_reviewed' => $already,
             ];
         }
@@ -234,7 +347,7 @@ class ReviewService
     }
 
     /**
-     * @return array{average_rating: float, total_reviews: int}
+     * @return array{average_rating: float, total_reviews: int, distribution: array<int, int>}
      */
     public function approvedPublicSummary(?User $user, array $filters = []): array
     {
@@ -247,9 +360,15 @@ class ReviewService
             $user
         );
 
+        $distribution = [];
+        foreach ([5, 4, 3, 2, 1] as $stars) {
+            $distribution[$stars] = (int) (clone $query)->where('rating', $stars)->count();
+        }
+
         return [
             'average_rating' => round((float) ($query->avg('rating') ?? 0), 2),
             'total_reviews' => (int) $query->count(),
+            'distribution' => $distribution,
         ];
     }
 
@@ -263,11 +382,25 @@ class ReviewService
             ]);
         }
 
-        $review->update([
-            'rating' => isset($data['rating']) ? (int) $data['rating'] : $review->rating,
-            'title' => array_key_exists('title', $data) ? $data['title'] : $review->title,
-            'comment' => $data['comment'] ?? $review->comment,
-        ]);
+        $payload = [];
+        if (array_key_exists('rating', $data)) {
+            $payload['rating'] = (int) $data['rating'];
+        }
+        if (array_key_exists('title', $data)) {
+            $title = $data['title'] !== null ? trim(strip_tags((string) $data['title'])) : null;
+            $payload['title'] = $title === '' ? null : $title;
+        }
+        if (array_key_exists('comment', $data)) {
+            $comment = trim(strip_tags((string) $data['comment']));
+            if ($comment === '') {
+                throw ValidationException::withMessages([
+                    'comment' => ['The comment field is required.'],
+                ]);
+            }
+            $payload['comment'] = $comment;
+        }
+
+        $review->update($payload);
 
         return $review->fresh();
     }
@@ -276,6 +409,7 @@ class ReviewService
     {
         $this->assertCustomerOwnsReview($review, $user);
 
+        // Unlike dish reviews, approved room reviews stay guest-locked so published feedback cannot be removed silently.
         if ($review->status === 'approved') {
             throw ValidationException::withMessages([
                 'status' => ['Published reviews cannot be deleted. Contact the resort if you need changes.'],

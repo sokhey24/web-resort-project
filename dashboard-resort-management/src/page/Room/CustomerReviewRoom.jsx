@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Empty, Spin, message } from "antd";
-import { request } from "../../util/request";
+import { Link } from "react-router-dom";
+import { Button, Empty, Spin, Tag, message } from "antd";
+import { request, fetchGeneralSettings } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
 import { asList, paginationFrom } from "./roomHelpers";
-import ReviewCard from "./reviews/ReviewCard";
+import ReviewTable from "./reviews/ReviewTable";
 import ReviewFilters from "./reviews/ReviewFilters";
 import ReviewPagination from "./reviews/ReviewPagination";
 import ReviewDetailModal from "./reviews/ReviewDetailModal";
@@ -32,8 +33,23 @@ export default function CustomerReviewRoom({ embedded = false }) {
   const { resorts, branches } = useCatalogData({ autoFetch: false });
   const [selected, setSelected] = useState(null);
   const requestSeq = useRef(0);
-  const { canAny } = usePermission();
+  const { canAny, isAdmin, can } = usePermission();
   const canModerate = canAny("admin.resorts.update");
+  const canManageSettings =
+    isAdmin || can("admin.settings.manage") || can("settings.update") || can("admin.resorts.update");
+  const [roomReviewModeration, setRoomReviewModeration] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchGeneralSettings().then((res) => {
+      if (cancelled || res?.errors) return;
+      const row = res?.data ?? res;
+      setRoomReviewModeration(row.room_review_moderation === "auto_publish" ? "auto_publish" : "staff_approval");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -131,8 +147,28 @@ export default function CustomerReviewRoom({ embedded = false }) {
     <div className={wrapCls} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
       {!embedded && (
         <div className="mb-5">
-          <h2 className={`text-[26px] font-bold ${titleCls}`}>Customer Reviews</h2>
-          <p className={`text-sm ${subText}`}>Manage and monitor customer feedback about resort rooms.</p>
+          <div className="flex flex-wrap items-center gap-2 mb-1">
+            <h2 className={`text-[26px] font-bold ${titleCls}`}>Customer Reviews</h2>
+            {roomReviewModeration ? (
+              <Tag color={roomReviewModeration === "auto_publish" ? "orange" : "blue"} className="!m-0">
+                {roomReviewModeration === "auto_publish" ? "Auto-Publish" : "Staff Approval"}
+              </Tag>
+            ) : null}
+          </div>
+          <p className={`text-sm ${subText}`}>
+            Manage and monitor customer feedback about resort rooms.
+            {roomReviewModeration === "auto_publish"
+              ? " New submissions publish immediately; reject or delete here if needed."
+              : " Pending reviews require approval before guests see them on the website."}
+            {canManageSettings ? (
+              <>
+                {" "}
+                <Link to="/settings/general_settings" className="font-semibold underline">
+                  Change policy
+                </Link>
+              </>
+            ) : null}
+          </p>
         </div>
       )}
       {embedded && (
@@ -173,10 +209,8 @@ export default function CustomerReviewRoom({ embedded = false }) {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {reviews.map((review) => (
-              <ReviewCard key={review.id} review={review} onView={setSelected} />
-            ))}
+          <div className={`rounded-xl border overflow-hidden shadow-sm ${card}`}>
+            <ReviewTable reviews={reviews} loading={loading} onView={setSelected} />
           </div>
           <ReviewPagination
             dark={dark}

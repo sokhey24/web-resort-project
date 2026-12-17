@@ -4,6 +4,7 @@ export const catalogKeys = {
   branches: (params) => ['catalog', 'branches', params],
   resort: (id) => ['catalog', 'resort', id],
   branch: (id) => ['catalog', 'branch', id],
+  branchRooms: (branchId, params) => ['catalog', 'branch-rooms', branchId, params],
   resortRooms: (resortId, params) => ['catalog', 'resort-rooms', resortId, params],
   gallery: () => ['catalog', 'gallery'],
   resortGallery: (resortId) => ['catalog', 'resort-gallery', resortId],

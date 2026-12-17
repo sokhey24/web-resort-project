@@ -20,6 +20,7 @@ class StoreContactInquiryRequest extends FormRequest
             'guest_email' => 'required|email|max:150',
             'guest_phone' => 'required|string|max:50',
             'resort_name' => 'required|string|max:200',
+            'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
             'subject' => ['required', 'string', Rule::in(ContactInquiry::SUBJECTS)],
             'message' => 'required|string|max:5000',
         ];

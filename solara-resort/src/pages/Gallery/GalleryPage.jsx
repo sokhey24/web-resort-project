@@ -13,6 +13,11 @@ import { GallerySkeleton, GALLERY_PAGE_SIZE } from '../../components/gallery/Gal
 import { paginateItems } from '../../util/paginateList.js';
 import { ListPagination } from '../../components/ui/ListPagination.jsx';
 import { useGalleryPhotos } from '../../hooks/useCatalog.js';
+import { useLocation } from 'react-router-dom';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+import { resolveActivityImage } from '../../util/media.js';
+import { ROUTES } from '../../config/routes.js';
+import { CatalogListLoadingPanel } from '../../components/common/CatalogListLoading.jsx';
 
 const CATEGORY_I18N = {
   All: 'gallery.all',
@@ -37,8 +42,25 @@ const CATEGORY_DEFAULTS = {
 };
 
 export const GalleryPage = () => {
+  const location = useLocation();
   const { t, localize, language } = useApp();
   const { photos, loading, error, reload } = useGalleryPhotos();
+
+  const galleryOgImage = useMemo(() => {
+    const first = photos[0];
+    const src = first?.image || first?.url || first?.src;
+    return resolveActivityImage(src || MARKETING_IMAGES.hero);
+  }, [photos]);
+
+  useDocumentMeta({
+    title: t('gallery.pageTitle', 'The Solara Visual Archive'),
+    description: t(
+      'gallery.pageSubtitle',
+      'Photographic glimpses of our sanctuaries across Koh Rong, Siem Reap, Bokor Highlands, and Kep Bay.'
+    ),
+    canonicalPath: `${ROUTES.gallery}${location.search}`,
+    ogImage: galleryOgImage || undefined,
+  });
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [listPage, setListPage] = useState(1);
   const [activeImageId, setActiveImageId] = useState(null);
@@ -172,7 +194,7 @@ export const GalleryPage = () => {
         </section>
 
         {loading ? (
-          <GallerySkeleton />
+          <CatalogListLoadingPanel message={t('common.loadingGallery')} />
         ) : error ? (
           <ErrorState
             title={t('gallery.errorTitle', 'Gallery unavailable')}

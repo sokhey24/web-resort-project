@@ -19,12 +19,16 @@ export function CmsMediaUpload({
   accept = "image/*",
   isVideo = false,
   hint,
+  readOnly = false,
+  embedded = false,
+  wrapperClassName = "",
 }) {
   const { title: titleCls, pageMuted, mediaPreview, sectionDivider: dividerCls } = useCmsTheme();
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const uploadFile = async (file) => {
+    if (readOnly) return false;
     setUploading(true);
     const fd = new FormData();
     fd.append("section", section);
@@ -53,7 +57,7 @@ export function CmsMediaUpload({
   };
 
   const handleDelete = async () => {
-    if (!currentId) return;
+    if (readOnly || !currentId) return;
     setDeleting(true);
     const res = await request(`${API}/${currentId}/image`, "delete");
     setDeleting(false);
@@ -67,8 +71,12 @@ export function CmsMediaUpload({
 
   const preview = currentUrl;
 
+  const shellCls = embedded
+    ? `space-y-3 ${wrapperClassName}`
+    : `py-5 border-b last:border-b-0 ${dividerCls} space-y-3 ${wrapperClassName}`;
+
   return (
-    <div className={`py-5 border-b last:border-b-0 ${dividerCls} space-y-3`}>
+    <div className={shellCls}>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className={`text-sm font-semibold ${titleCls}`}>{label}</span>
         {hint && <span className={`text-[11px] ${pageMuted}`}>{hint}</span>}
@@ -88,7 +96,12 @@ export function CmsMediaUpload({
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        <Upload showUploadList={false} accept={accept} beforeUpload={uploadFile} disabled={uploading}>
+        <Upload
+          showUploadList={false}
+          accept={accept}
+          beforeUpload={uploadFile}
+          disabled={readOnly || uploading}
+        >
           <Button size="small" icon={<MdUpload />} loading={uploading}>
             {preview ? "Replace" : "Upload"}
           </Button>

@@ -49,7 +49,7 @@ export const Modal = ({
     <AnimatePresence>
       {isOpen && (
         <div
-          className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6 overflow-y-auto overscroll-contain"
+          className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby={title ? 'modal-dialog-title' : undefined}
@@ -64,17 +64,17 @@ export const Modal = ({
 
           <motion.div
             ref={modalRef}
-            className={`relative w-full ${maxWidthStyles[maxWidth] || maxWidthStyles.lg} bg-surface border border-border rounded-[var(--radius-modal)] shadow-2xl p-6 sm:p-8 z-[201] my-auto`}
+            className={`relative w-full min-w-0 max-h-[min(90dvh,calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-2rem))] flex flex-col ${maxWidthStyles[maxWidth] || maxWidthStyles.lg} bg-surface border border-border rounded-[var(--radius-modal)] shadow-2xl p-6 sm:p-8 z-[201] my-auto overflow-hidden`}
             {...modalPanel()}
             transition={transition(duration.button)}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 mb-5">
-              <div>
+            <div className="flex items-start justify-between gap-4 mb-5 min-w-0">
+              <div className="min-w-0 flex-1">
                 {title && (
                   <h3
                     id="modal-dialog-title"
-                    className="text-xl font-semibold text-text tracking-tight font-serif"
+                    className="text-xl font-semibold text-text tracking-tight font-serif leading-snug pr-1"
                   >
                     {title}
                   </h3>
@@ -93,7 +93,9 @@ export const Modal = ({
               </button>
             </div>
 
-            <div className="text-text">{children}</div>
+            <div className="text-text min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain flex-1 min-h-0">
+              {children}
+            </div>
           </motion.div>
         </div>
       )}

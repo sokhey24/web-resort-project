@@ -10,6 +10,7 @@ use App\Models\Role;
 use App\Models\Room;
 use App\Models\RoomType;
 use App\Models\User;
+use App\Services\BookingService;
 use Illuminate\Support\Facades\Config;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -290,7 +291,9 @@ class RoomDiscountTest extends TestCase
 
         $room->update(['discount_percent' => 50, 'price_per_night' => 400]);
 
-        $this->putJson("/api/customer/bookings/{$booking->id}", ['adults' => 1])->assertOk();
+        // Guests cannot change party size via the customer update endpoint; exercise the
+        // pricing lock through the service (staff / reschedule path).
+        app(BookingService::class)->updateBooking($booking, ['adults' => 1], $this->admin);
 
         $booking->refresh();
         $this->assertSame(300.0, (float) $booking->subtotal);
@@ -306,10 +309,12 @@ class RoomDiscountTest extends TestCase
 
         $room->update(['discount_percent' => 50]);
 
-        // 3 nights -> 4 nights, still $100 at 15%.
-        $this->putJson("/api/customer/bookings/{$booking->id}", [
-            'check_in' => '2027-03-01', 'check_out' => '2027-03-05',
-        ])->assertOk();
+        // 3 nights -> 4 nights, still $100 at 15%. Date shifts go through the service
+        // (guest HTTP update is blocked; reschedule / staff use this path).
+        app(BookingService::class)->updateBooking($booking, [
+            'check_in' => '2027-03-01',
+            'check_out' => '2027-03-05',
+        ], $this->admin);
 
         $booking->refresh();
         $this->assertSame(400.0, (float) $booking->subtotal);
@@ -425,6 +430,7 @@ class RoomDiscountTest extends TestCase
             'room_ids' => [$room->id],
             'check_in' => '2027-03-01',
             'check_out' => '2027-03-04',
+            'adults' => 2,
             'coupon_code' => 'NOPE',
         ])->assertStatus(422)->assertJsonValidationErrors('coupon_code');
     }
@@ -438,9 +444,10 @@ class RoomDiscountTest extends TestCase
         $booking = $this->createBooking([$room->id]);
 
         Sanctum::actingAs($this->admin);
-        $response = $this->postJson('/api/customer/payments', [
+        $response = $this->postJson('/api/admin/payments', [
             'booking_id' => $booking->id,
             'payment_method' => 'qr_code',
+            'status' => 'paid',
         ])->assertCreated();
 
         $data = $response->json('data');
@@ -479,7 +486,7 @@ class RoomDiscountTest extends TestCase
         $booking = $this->createBooking([$room->id]);
 
         Sanctum::actingAs($this->admin);
-        $this->postJson('/api/customer/payments', [
+        $this->postJson('/api/admin/payments', [
             'booking_id' => $booking->id,
             'payment_method' => 'qr_code',
             'amount' => 1000,

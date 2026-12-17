@@ -17,6 +17,7 @@ import {
   Camera,
   Loader2,
   ShoppingBag,
+  MessageSquare,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button.jsx';
 import { Input } from '../../components/ui/Input.jsx';
@@ -34,11 +35,14 @@ import { resolveStorageUrl } from '../../util/media.js';
 import { bookingNeedsPayment } from '../../util/mapBooking.js';
 import { pickUpcomingBooking } from '../../util/bookingNotifications.js';
 import { paginateItems } from '../../util/paginateList.js';
+import { formatNights } from '../../util/formatters.js';
 import { ListPagination } from '../../components/ui/ListPagination.jsx';
 import { ReviewFormModal } from '../../components/reviews/ReviewFormModal.jsx';
-import { StarRatingDisplay } from '../../components/reviews/StarRating.jsx';
+import { DishReviewFormModal } from '../../components/reviews/DishReviewFormModal.jsx';
+import { AccountMessageCard } from '../../components/account/AccountMessageCard.jsx';
 import { useMyGuestReviews } from '../../hooks/useMyGuestReviews.js';
-import { deleteGuestReview } from '../../services/api/reviewsApi.js';
+import { deleteGuestReview, deleteMyDishReview } from '../../services/api/reviewsApi.js';
+import { useGuestMessages } from '../../hooks/useGuestMessages.js';
 import { getApiErrorMessage } from '../../services/api/errors.js';
 import GuestLiveBill from '../../components/account/GuestLiveBill.jsx';
 import { RescheduleBookingModal } from '../../components/booking/RescheduleBookingModal.jsx';
@@ -49,6 +53,10 @@ import {
 import { useGuestFoodOrders } from '../../hooks/useGuestFoodOrders.js';
 import { useDiningCart } from '../Dining/useDiningCart.js';
 import { useDiningCheckout } from '../../hooks/useDiningCheckout.js';
+import { SITE_PAGE_TOP_STYLE } from '../../util/layoutMetrics.js';
+import { PageDataGate } from '../../components/common/PageDataGate.jsx';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+import { formatMemberSinceDate, formatOrderDate } from '../../util/accountLocale.js';
 
 const BOOKING_ROOM_IMAGE_FALLBACK = MARKETING_IMAGES.villa;
 
@@ -116,22 +124,25 @@ function foodOrderStatusBadgeClass(status) {
   }
 }
 
-function formatOrderDate(iso, language) {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleString(language === 'km' ? 'km-KH' : 'en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-  } catch {
-    return iso;
-  }
-}
-
-function DiningOrderLineRow({ line, currency, imageSrc, fallbackImage }) {
+function DiningOrderLineRow({
+  line,
+  currency,
+  imageSrc,
+  fallbackImage,
+  t,
+  orderStatus,
+  showDishLink = false,
+}) {
   const unitPrice = Number(line.unitPrice ?? line.price ?? 0);
   const quantity = Number(line.quantity) || 1;
   const lineTotal = unitPrice * quantity;
+  const menuItemId = line.menuItemId ?? line.id;
+  const reviewableStatuses = ['paid', 'completed', 'served', 'preparing', 'ready'];
+  const canLink =
+    showDishLink && menuItemId != null && String(menuItemId).trim() !== '';
+  const dishLinkLabel = reviewableStatuses.includes(orderStatus)
+    ? t('account.viewAndReview', 'View & Review')
+    : t('dining.viewDish', 'View dish');
 
   return (
     <li className="flex gap-3 p-2.5 rounded-lg border border-border/80 bg-bg/50">
@@ -156,20 +167,21 @@ function DiningOrderLineRow({ line, currency, imageSrc, fallbackImage }) {
           </span>
           <span className="font-semibold text-gold tabular-nums">{formatCurrency(lineTotal, currency)}</span>
         </div>
+        {canLink && (
+          <Link
+            to={ROUTES.menuDetail(menuItemId)}
+            className="inline-block text-[11px] font-medium text-gold hover:underline"
+          >
+            {dishLinkLabel}
+          </Link>
+        )}
       </div>
     </li>
   );
 }
 
-function bookingStatusLabel(status, language) {
-  const labels = {
-    pending: language === 'km' ? 'កំពុងរង់ចាំ' : 'pending',
-    confirmed: language === 'km' ? 'បានបញ្ជាក់' : 'confirmed',
-    checked_in: language === 'km' ? 'កំពុងស្នាក់នៅ' : 'checked in',
-    completed: language === 'km' ? 'បានបញ្ចប់' : 'completed',
-    cancelled: language === 'km' ? 'បានបោះបង់' : 'cancelled',
-  };
-  return labels[status] || status;
+function bookingStatusLabel(status, t) {
+  return t(`account.statusLabel.${status}`, status);
 }
 
 export const AccountPage = () => {
@@ -203,6 +215,13 @@ export const AccountPage = () => {
     localize,
   } = useApp();
 
+  useDocumentMeta({
+    title: t('nav.account', 'Account Dashboard'),
+    description: t('account.dashboard', 'Dashboard'),
+    canonicalPath: `${location.pathname}${location.search}`,
+    noindex: true,
+  });
+
   const { reduced, fadeUp, transition, duration } = useMotionPresets();
   const tabPanelMotion = {
     ...fadeUp(8),
@@ -216,6 +235,7 @@ export const AccountPage = () => {
   else if (path.includes('/settings')) currentTab = 'settings';
   else if (path.includes('/favorites')) currentTab = 'favorites';
   else if (path.includes('/orders')) currentTab = 'orders';
+  else if (path.includes('/messages')) currentTab = 'messages';
 
   const favoriteResortIds = favorites?.resorts ?? [];
   const favoriteRoomIds = favorites?.rooms ?? [];
@@ -299,9 +319,10 @@ export const AccountPage = () => {
     return entries.slice(0, 4);
   }, [favoriteResorts, favoriteRooms, favoriteDishes]);
 
-  const memberSinceYear = user?.raw?.created_at
-    ? new Date(user.raw.created_at).getFullYear()
-    : (user?.created_at ? new Date(user.created_at).getFullYear() : null);
+  const memberSinceDate = useMemo(() => {
+    const raw = user?.raw?.created_at || user?.created_at;
+    return formatMemberSinceDate(raw, language);
+  }, [user?.raw?.created_at, user?.created_at, language]);
 
   const loyaltyTierLabel = user?.memberTier ?? null;
   const loyaltyPoints = typeof user?.points === 'number' ? user.points : null;
@@ -331,11 +352,30 @@ export const AccountPage = () => {
   const [selectedBookingForDetail, setSelectedBookingForDetail] = useState(null);
   const [bookingForReview, setBookingForReview] = useState(null);
   const [editingReview, setEditingReview] = useState(null);
+  const [editingDishMessage, setEditingDishMessage] = useState(null);
+  const [messagesCategory, setMessagesCategory] = useState('all');
+  const [messagesPage, setMessagesPage] = useState(1);
+  const [deletingMessageId, setDeletingMessageId] = useState(null);
+  const { reload: reloadMyGuestReviews } = useMyGuestReviews(
+    { per_page: 20 },
+    { enabled: Boolean(user) }
+  );
+
   const {
-    reviews: myGuestReviews,
-    loading: myReviewsLoading,
-    reload: reloadMyGuestReviews,
-  } = useMyGuestReviews({ per_page: 20 }, { enabled: Boolean(user) });
+    messages: guestMessages,
+    counts: messageCounts,
+    pagination: messagesPagination,
+    loading: messagesLoading,
+    error: messagesError,
+    reload: reloadMessages,
+    invalidate: invalidateMessages,
+  } = useGuestMessages({
+    user,
+    category: messagesCategory,
+    page: messagesPage,
+    perPage: 10,
+    enabled: Boolean(user),
+  });
 
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState(user?.phone || '');
@@ -507,16 +547,86 @@ export const AccountPage = () => {
 
   const hasStoredProfilePhoto = guestHasStoredProfilePhoto(user);
 
+  const handleEditMessage = useCallback((item) => {
+    if (item.kind === 'stay_review') {
+      setEditingReview({
+        id: item.source_id,
+        rating: item.rating,
+        title: item.title,
+        comment: item.body,
+        roomLabel: item.meta?.room_label,
+      });
+      return;
+    }
+    if (item.kind === 'dish_review') {
+      setEditingDishMessage({
+        review: {
+          id: item.source_id,
+          rating: item.rating,
+          title: item.title,
+          comment: item.body,
+        },
+        dish: { name: item.meta?.menu_item_name || item.context_label },
+        dishId: item.meta?.menu_item_id,
+      });
+    }
+  }, []);
+
+  const handleDeleteMessage = useCallback(
+    async (item) => {
+      if (item.kind !== 'stay_review' && item.kind !== 'dish_review') return;
+
+      let confirmMsg = t('account.deleteReviewConfirm', 'Delete this review?');
+      if (item.kind === 'dish_review' && item.status === 'approved') {
+        confirmMsg = t(
+          'account.deletePublishedDishReviewConfirm',
+          'Delete this published review? It will remove your rating from the dish on the menu.'
+        );
+      }
+      if (!window.confirm(confirmMsg)) return;
+
+      setDeletingMessageId(item.id);
+      try {
+        if (item.kind === 'stay_review') {
+          await deleteGuestReview(item.source_id);
+          await reloadMyGuestReviews();
+          await refreshMyBookings();
+        } else {
+          await deleteMyDishReview(item.source_id);
+        }
+        addToast(t('account.reviewDeleted', 'Review removed.'), 'info');
+        invalidateMessages();
+        await reloadMessages();
+      } catch (err) {
+        addToast(
+          getApiErrorMessage(err, t('account.reviewDeleteFailed', 'Unable to delete review.')),
+          'error'
+        );
+      } finally {
+        setDeletingMessageId(null);
+      }
+    },
+    [
+      t,
+      addToast,
+      reloadMyGuestReviews,
+      refreshMyBookings,
+      invalidateMessages,
+      reloadMessages,
+    ]
+  );
+
   if (!user) {
     return (
-      <div className="min-h-screen pt-32 pb-16 flex flex-col items-center justify-center px-4 bg-bg text-center">
+      <div
+        className="min-h-screen pb-16 flex flex-col items-center justify-center px-4 bg-bg text-center"
+        style={SITE_PAGE_TOP_STYLE}
+      >
         <h2 className="text-2xl font-serif font-bold text-text mb-2">
-          {language === 'km' ? 'តម្រូវឱ្យចូលគណនីភ្ញៀវកិត្តិយស' : 'Resident Portal Sign In Required'}
+          {t('account.signInRequiredTitle', 'Resident Portal Sign In Required')}
         </h2>
         <p className="text-xs text-muted mb-6">
-          {language === 'km'
-            ? 'សូមចូលគណនីដើម្បីគ្រប់គ្រងការកក់បន្ទប់ និងទទួលបានអត្ថប្រយោជន៍សមាជិក។'
-            : 'Please sign in to access your sanctuary reservations and member tier privileges.'}
+          {t('account.signInRequiredDesc', 'Please sign in to access your sanctuary reservations and member tier privileges.')}
         </p>
         <Button variant="gold" size="md" onClick={() => navigate('/login?next=/account')}>
           {t('nav.signIn', 'Sign In to Portal')}
@@ -574,7 +684,11 @@ export const AccountPage = () => {
   };
 
   return (
-    <div className="w-full min-h-screen pt-28 pb-24 bg-bg relative">
+    <PageDataGate
+      loading={(bookingsLoading && bookings.length === 0 && !bookingsError) || diningOrdersLoading}
+      message={t('account.loadingDashboard', 'Opening your guest dashboard…')}
+    >
+    <div className="w-full min-h-screen min-w-0 overflow-x-hidden pb-page-safe bg-bg relative" style={SITE_PAGE_TOP_STYLE}>
       <CardlistSummaryOrder
         items={diningCartItems}
         currency={currency}
@@ -585,7 +699,6 @@ export const AccountPage = () => {
         onCheckoutConfirm={handleDiningCheckoutConfirm}
         onCartClear={clearDiningCart}
         checkoutLoading={diningCheckoutLoading}
-        canChargeToRoom={Boolean(diningActiveBooking)}
         total={diningCartTotal}
         totalCount={diningCartCount}
       />
@@ -622,7 +735,7 @@ export const AccountPage = () => {
                 )}
               </div>
               <p className="text-xs text-muted mt-0.5">{user.email} · {user.phone}</p>
-              <div className="flex items-center gap-3 mt-2 text-xs text-text-secondary">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-xs text-text-secondary">
                 {typeof user.points === 'number' && (
                   <>
                     <span className="flex items-center gap-1 text-gold font-semibold">
@@ -634,29 +747,28 @@ export const AccountPage = () => {
                     <span>·</span>
                   </>
                 )}
-                {memberSinceYear && (
-                  <span>
-                    {language === 'km'
-                      ? `សមាជិកតាំងពីឆ្នាំ ${memberSinceYear}`
-                      : `Member since ${memberSinceYear}`}
+                {memberSinceDate && (
+                  <span className="inline-flex items-center">
+                    {t('account.memberSince', 'Member since {date}', { date: memberSinceDate })}
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col xs:flex-row sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3 w-full md:w-auto shrink-0">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => navigate('/booking')}
+              className="w-full sm:w-auto justify-center"
+              onClick={() => navigate('/rooms')}
             >
               {t('account.reserveNewStay', 'Reserve New Stay')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
-              className="text-rose-400"
+              className="text-rose-400 w-full sm:w-auto justify-center"
               onClick={() => setSignOutConfirmOpen(true)}
               leftIcon={<LogOut className="w-3.5 h-3.5" />}
             >
@@ -674,7 +786,7 @@ export const AccountPage = () => {
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           {/* Navigation Sidebar */}
-          <aside className="lg:col-span-1 space-y-2">
+          <aside className="lg:col-span-1 space-y-2 min-w-0">
             <nav className="bg-surface border border-border p-2 rounded-[var(--radius-card)] space-y-1">
               <Link
                 to="/account"
@@ -760,6 +872,22 @@ export const AccountPage = () => {
               </Link>
 
               <Link
+                to={ROUTES.accountMessages}
+                className={`flex items-center justify-between px-3.5 py-2.5 rounded-[var(--radius-button)] text-xs font-medium transition-colors ${currentTab === 'messages'
+                    ? 'bg-gold/15 text-gold border border-gold/30 font-semibold'
+                    : 'text-text hover:bg-surface-hover hover:text-gold'
+                  }`}
+              >
+                <div className="flex items-center gap-3">
+                  <MessageSquare className="w-4 h-4 text-gold shrink-0" />
+                  <span>{t('account.messages', 'Messages')}</span>
+                </div>
+                <span className="text-[10px] text-muted bg-surface-elevated px-1.5 py-0.5 rounded tabular-nums">
+                  {messageCounts?.all ?? 0}
+                </span>
+              </Link>
+
+              <Link
                 to="/account/settings"
                 className={`flex items-center gap-3 px-3.5 py-2.5 rounded-[var(--radius-button)] text-xs font-medium transition-colors ${currentTab === 'settings'
                     ? 'bg-gold/15 text-gold border border-gold/30 font-semibold'
@@ -780,7 +908,7 @@ export const AccountPage = () => {
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-text">
                       {loyaltyTierLabel ||
-                        (language === 'km' ? 'កម្រិតសមាជិក' : 'Member tier')}
+                        t('account.memberTierFallback', 'Member tier')}
                     </span>
                     {loyaltyPoints !== null && loyaltyTarget !== null && (
                       <span className="text-gold font-bold">
@@ -803,24 +931,20 @@ export const AccountPage = () => {
                   )}
                   {loyaltyPointsRemaining !== null && loyaltyPointsRemaining > 0 && (
                     <p className="text-[11px] text-muted leading-relaxed font-light">
-                      {language === 'km'
-                        ? `សន្សំបាន ${loyaltyPointsRemaining.toLocaleString()} ពិន្ទុបន្ថែមទៀតដើម្បីឈានដល់កម្រិតបន្ទាប់។`
-                        : `Earn ${loyaltyPointsRemaining.toLocaleString()} more points to reach the next tier.`}
+                      {t('account.loyaltyPointsToNext', 'Earn {count} more points to reach the next tier.', { count: loyaltyPointsRemaining.toLocaleString() })}
                     </p>
                   )}
                 </>
               ) : (
                 <p className="text-[11px] text-muted leading-relaxed font-light">
-                  {language === 'km'
-                    ? 'ព័ត៌មានកម្មវិធីភាពស្មោះត្រង់មិនទាន់មានសម្រាប់គណនីនេះទេ។'
-                    : 'Loyalty program details are not available for this account yet.'}
+                  {t('account.loyaltyUnavailable', 'Loyalty program details are not available for this account yet.')}
                 </p>
               )}
             </div>
           </aside>
 
           {/* Main Tab Area */}
-          <main className="lg:col-span-3 space-y-8">
+          <main className="lg:col-span-3 space-y-8 min-w-0">
             <AnimatePresence mode="wait">
               {currentTab === 'dashboard' && (
                 <motion.div key="account-dashboard" {...tabPanelMotion} className="space-y-8">
@@ -829,7 +953,7 @@ export const AccountPage = () => {
                       <div className="flex items-center justify-between pb-3 border-b border-border">
                         <span className="text-xs uppercase tracking-wider text-gold font-semibold flex items-center gap-1.5">
                           <Clock className="w-3.5 h-3.5" />
-                          <span>{language === 'km' ? 'ការស្នាក់នៅរមណីយដ្ឋានបន្ទាប់របស់អ្នក' : 'Upcoming Sanctuary Residency'}</span>
+                          <span>{t('account.upcomingResidency', 'Upcoming Sanctuary Residency')}</span>
                         </span>
                         <span className="text-xs font-mono font-semibold text-text">
                           #{upcomingBooking.id}
@@ -875,7 +999,7 @@ export const AccountPage = () => {
                           <span className="text-amber-400 font-medium flex items-center gap-1">
                             <Clock className="w-3.5 h-3.5" />
                             <span>
-                              {language === 'km' ? 'ការបង់ប្រាក់មិនទាន់បញ្ចប់' : 'Payment outstanding'}
+                              {t('account.paymentOutstanding', 'Payment outstanding')}
                             </span>
                           </span>
                         ) : (
@@ -900,42 +1024,40 @@ export const AccountPage = () => {
                             size="sm"
                             onClick={() => setSelectedBookingForDetail(upcomingBooking)}
                           >
-                            {language === 'km' ? 'មើលវិញ្ញាបនបត្រកក់' : 'View Full Voucher'}
+                            {t('account.viewVoucher', 'View Full Voucher')}
                           </Button>
                         </div>
                       </div>
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div
+                    className={`grid grid-cols-1 gap-4 ${
+                      typeof user.points === 'number' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                    }`}
+                  >
                     <div className="bg-surface border border-border p-5 rounded-[var(--radius-card)]">
                       <span className="text-[10px] uppercase text-muted tracking-wider block">
-                        {language === 'km' ? 'ការស្នាក់នៅសរុប' : 'Total Stays'}
+                        {t('account.totalStays', 'Total Stays')}
                       </span>
                       <span className="text-2xl font-bold font-serif text-text mt-1 block">
                         {bookings.length}
                       </span>
                       <span className="text-[11px] text-muted">
-                        {language === 'km'
-                          ? uniqueDestinations > 0
-                            ? `នៅទូទាំង ${uniqueDestinations} គោលដៅ`
-                            : 'មិនទាន់មានការស្នាក់នៅ'
-                          : uniqueDestinations > 0
-                            ? `Across ${uniqueDestinations} destination${uniqueDestinations > 1 ? 's' : ''}`
-                            : 'No destinations yet'}
+                        {uniqueDestinations > 0 ? t(uniqueDestinations > 1 ? 'account.destinationsAcross_plural' : 'account.destinationsAcross', 'Across {count} destinations', { count: uniqueDestinations }) : t('account.noDestinationsYet', 'No destinations yet')}
                       </span>
                     </div>
 
                     {typeof user.points === 'number' && (
                       <div className="bg-surface border border-border p-5 rounded-[var(--radius-card)]">
                         <span className="text-[10px] uppercase text-muted tracking-wider block">
-                          {language === 'km' ? 'ពិន្ទុភាពស្មោះត្រង់' : 'Loyalty Points'}
+                          {t('account.loyaltyPointsLabel', 'Loyalty Points')}
                         </span>
                         <span className="text-2xl font-bold font-serif text-gold mt-1 block">
                           {user.points.toLocaleString()}
                         </span>
                         <span className="text-[11px] text-muted">
-                          {language === 'km' ? 'រួចរាល់សម្រាប់ដំឡើងបន្ទប់' : 'Ready for room upgrade'}
+                          {t('account.readyForRoomUpgrade', 'Ready for room upgrade')}
                         </span>
                       </div>
                     )}
@@ -961,11 +1083,11 @@ export const AccountPage = () => {
                           {t('account.myFavorites', 'Saved Favorites')}
                         </span>
                         <Link to="/account/favorites" className="text-xs text-gold hover:underline">
-                          {language === 'km' ? 'មើលទាំងអស់' : 'View All'}
+                          {t('account.viewAll', 'View All')}
                         </Link>
                       </div>
                       {favoritesLoading && favoritePreviewEntries.length === 0 ? (
-                        <p className="text-xs text-muted">{language === 'km' ? 'កំពុងផ្ទុក…' : 'Loading saved items…'}</p>
+                        <p className="text-xs text-muted">{t('account.loadingSavedItems', 'Loading saved items…')}</p>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           {favoritePreviewEntries.map(({ type, item }) => {
@@ -1022,10 +1144,10 @@ export const AccountPage = () => {
                   <div className="bg-surface border border-border p-6 rounded-[var(--radius-card)] space-y-4">
                     <div className="flex items-center justify-between pb-3 border-b border-border">
                       <span className="text-xs font-semibold uppercase tracking-wider text-text font-serif">
-                        {language === 'km' ? 'សកម្មភាព និងការជូនដំណឹងថ្មីៗ' : 'Recent Activity & Alerts'}
+                        {t('account.recentActivityAlerts', 'Recent Activity & Alerts')}
                       </span>
                       <Link to="/account/notifications" className="text-xs text-gold hover:underline">
-                        {language === 'km' ? 'មើលទាំងអស់' : 'View All'}
+                        {t('account.viewAll', 'View All')}
                       </Link>
                     </div>
                     <div className="space-y-3">
@@ -1091,9 +1213,7 @@ export const AccountPage = () => {
                   {unpaidBookingsCount > 0 && (
                     <div className="rounded-[var(--radius-card)] border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-text">
                       <p className="font-medium text-amber-200/90">
-                        {language === 'km'
-                          ? `ការកក់ ${unpaidBookingsCount} ដែលរង់ចាំការបង់ប្រាក់`
-                          : `${unpaidBookingsCount} reservation${unpaidBookingsCount > 1 ? 's' : ''} awaiting payment`}
+                        {unpaidBookingsCount === 1 ? t('account.unpaidReservationsBanner', '{count} reservation awaiting payment', { count: unpaidBookingsCount }) : t('account.unpaidReservationsBanner_plural', '{count} reservations awaiting payment', { count: unpaidBookingsCount })}
                       </p>
                       <p className="text-muted mt-1">
                         {t(
@@ -1104,110 +1224,31 @@ export const AccountPage = () => {
                     </div>
                   )}
 
-                  {(myReviewsLoading || myGuestReviews.length > 0) && (
-                    <div className="space-y-3 pb-6 border-b border-border">
-                      <h3 className="text-sm font-serif font-bold text-text">
-                        {t('account.myReviews', 'Your Reviews')}
-                      </h3>
-                      <p className="text-[11px] text-muted">
-                        {t(
-                          'account.reviewsHomeHint',
-                          'Published reviews appear on the Home page after staff approval.'
-                        )}
-                      </p>
-                      {myReviewsLoading && myGuestReviews.length === 0 && (
-                        <p className="text-xs text-muted">{t('account.loadingReviews', 'Loading your reviews…')}</p>
-                      )}
-                      <div className="space-y-3">
-                        {myGuestReviews.map((rev) => (
-                          <div
-                            key={rev.id}
-                            className="rounded-[var(--radius-card)] border border-border bg-surface/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                          >
-                            <div className="space-y-1.5 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <StarRatingDisplay value={rev.rating} />
-                                <span className="text-[10px] uppercase font-semibold text-muted">
-                                  {rev.status === 'pending'
-                                    ? t('account.reviewStatusPending', 'Awaiting approval')
-                                    : rev.status === 'approved'
-                                      ? t('account.reviewStatusApproved', 'Published')
-                                      : t('account.reviewStatusRejected', 'Not published')}
-                                </span>
-                              </div>
-                              {rev.title && (
-                                <p className="text-sm font-semibold text-text truncate">{rev.title}</p>
-                              )}
-                              <p className="text-xs text-muted line-clamp-2">{rev.comment}</p>
-                              <p className="text-[10px] text-muted">
-                                {[rev.roomLabel, rev.locationLabel].filter(Boolean).join(' · ')}
-                              </p>
-                            </div>
-                            {rev.status === 'pending' && (
-                              <div className="flex flex-wrap gap-2 shrink-0">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="text-xs"
-                                  onClick={() => setEditingReview(rev)}
-                                >
-                                  {t('account.editReview', 'Edit')}
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="text-xs text-rose-400 border-rose-500/30"
-                                  onClick={async () => {
-                                    try {
-                                      await deleteGuestReview(re.id);
-                                      addToast(t('account.reviewDeleted', 'Review removed.'), 'info');
-                                      await reloadMyGuestReviews();
-                                      await refreshMyBookings();
-                                    } catch (err) {
-                                      addToast(
-                                        getApiErrorMessage(err, t('account.reviewDeleteFailed', 'Unable to delete review.')),
-                                        'error'
-                                      );
-                                    }
-                                  }}
-                                >
-                                  {t('account.deleteReview', 'Delete')}
-                                </Button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="flex items-center justify-between gap-4 pb-4 border-b border-border">
                     <div>
                       <h2 className="text-xl font-serif font-bold text-text">
                         {t('account.myReservations', 'Sanctuary Reservations')}
                       </h2>
                       <p className="text-xs text-muted">
-                        {language === 'km'
-                          ? 'គ្រប់គ្រងការស្នាក់នៅនាពេលខាងមុខ និងប្រវត្តិស្នាក់នៅរមណីយដ្ឋាន សូឡារ៉ា របស់អ្នក'
-                          : 'Manage your upcoming and past Solara residencies'}
+                        {t('account.reservationsSubtitle', 'Manage your upcoming and past Solara residencies')}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-1.5 p-1 bg-surface border border-border rounded-[var(--radius-button)]">
                       {[
-                        { key: 'all', label: language === 'km' ? 'ទាំងអស់' : 'All' },
+                        { key: 'all', label: t('account.filterAll', 'All') },
                         ...(unpaidBookingsCount > 0
                           ? [
                             {
                               key: 'unpaid',
-                              label: language === 'km' ? 'រង់ចាំបង់' : 'Awaiting payment',
+                              label: t('account.filterUnpaid', 'Awaiting payment'),
                             },
                           ]
                           : []),
-                        { key: 'pending', label: language === 'km' ? 'កំពុងរង់ចាំ' : 'Pending' },
-                        { key: 'confirmed', label: language === 'km' ? 'បានបញ្ជាក់' : 'Confirmed' },
-                        { key: 'completed', label: language === 'km' ? 'បានបញ្ចប់' : 'Completed' },
-                        { key: 'cancelled', label: language === 'km' ? 'បានបោះបង់' : 'Cancelled' },
+                        { key: 'pending', label: t('account.filterPending', 'Pending') },
+                        { key: 'confirmed', label: t('account.filterConfirmed', 'Confirmed') },
+                        { key: 'completed', label: t('account.filterCompleted', 'Completed') },
+                        { key: 'cancelled', label: t('account.filterCancelled', 'Cancelled') },
                       ].map((filter) => (
                         <button
                           key={filter.key}
@@ -1227,9 +1268,7 @@ export const AccountPage = () => {
                     {filteredBookings.length === 0 ? (
                       <div className="text-center py-12 bg-surface/50 border border-border rounded-[var(--radius-card)]">
                         <p className="text-xs text-muted">
-                          {language === 'km'
-                            ? 'មិនមានការកក់បន្ទប់នៅក្នុងផ្នែកនេះទេ។'
-                            : 'No reservations found in this category.'}
+                          {t('account.noReservationsInCategory', 'No reservations found in this category.')}
                         </p>
                       </div>
                     ) : (
@@ -1256,7 +1295,7 @@ export const AccountPage = () => {
                                       b.status
                                     )}`}
                                   >
-                                    {bookingStatusLabel(b.status, language)}
+                                    {bookingStatusLabel(b.status, t)}
                                   </span>
                                 </div>
                                 <h3 className="text-lg font-serif font-bold text-text">{b.roomName}</h3>
@@ -1267,7 +1306,7 @@ export const AccountPage = () => {
                                 )}
                                 <p className="text-xs text-muted">{b.resortName}</p>
                                 <p className="text-xs text-text-secondary pt-1">
-                                  {b.checkIn} — {b.checkOut} ({b.nights} {b.nights === 1 ? t('common.night', 'night') : t('common.nights', 'nights')})
+                                  {b.checkIn} — {b.checkOut} ({formatNights(b.nights, language)})
                                 </p>
                                 <GuestLiveBill
                                   bookingApiId={b.apiId}
@@ -1329,7 +1368,7 @@ export const AccountPage = () => {
                                     className="text-rose-400 border-rose-500/30 hover:bg-rose-500/10 text-xs"
                                     onClick={() => cancelBooking(b.id)}
                                   >
-                                    {language === 'km' ? 'បោះបង់' : 'Cancel'}
+                                    {t('account.cancelBooking', 'Cancel')}
                                   </Button>
                                 )}
                                 {b.reviewEligibility?.can_review && (
@@ -1348,7 +1387,7 @@ export const AccountPage = () => {
                                   className="text-xs"
                                   onClick={() => setSelectedBookingForDetail(b)}
                                 >
-                                  {language === 'km' ? 'វិញ្ញាបនបត្រ' : 'Voucher'}
+                                  {t('account.voucherShort', 'Voucher')}
                                 </Button>
                               </div>
                             </div>
@@ -1380,9 +1419,7 @@ export const AccountPage = () => {
                         {t('account.alerts', 'Sanctuary Alerts')}
                       </h2>
                       <p className="text-xs text-muted">
-                        {language === 'km'
-                          ? 'ព័ត៌មានបច្ចុប្បន្នភាពនៃការស្នាក់នៅ ការទូទាត់ និងការអញ្ជើញពិសេសពីក្រុមការងារ'
-                          : 'Stay updates, payment confirmations, and concierge invitations'}
+                        {t('account.alertsSubtitle', 'Stay updates, payment confirmations, and concierge invitations')}
                       </p>
                     </div>
                   </div>
@@ -1438,6 +1475,137 @@ export const AccountPage = () => {
                       startIndex={paginatedNotifications.startIndex}
                       endIndex={paginatedNotifications.endIndex}
                       onPageChange={setNotificationsPage}
+                      language={language}
+                    />
+                  )}
+                </motion.div>
+              )}
+
+              {currentTab === 'messages' && (
+                <motion.div key="account-messages" {...tabPanelMotion} className="space-y-6">
+                  <div className="flex flex-col gap-4 pb-4 border-b border-border">
+                    <div>
+                      <h2 className="text-xl font-serif font-bold text-text">
+                        {t('account.messagesTitle', 'Messages & Reviews')}
+                      </h2>
+                      <p className="text-xs text-muted mt-1">
+                        {t(
+                          'account.messagesSubtitle',
+                          'Track everything you have written — reviews, inquiries, and reservation notes.'
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 p-1 bg-surface border border-border rounded-[var(--radius-button)] w-fit max-w-full">
+                      {[
+                        {
+                          key: 'all',
+                          label: t('account.messageFilterAll', 'All ({count})', {
+                            count: messageCounts?.all ?? 0,
+                          }),
+                        },
+                        {
+                          key: 'reviews',
+                          label: t('account.messageFilterReviews', 'Reviews ({count})', {
+                            count: messageCounts?.reviews ?? 0,
+                          }),
+                        },
+                        {
+                          key: 'requests',
+                          label: t('account.messageFilterRequests', 'Requests ({count})', {
+                            count: messageCounts?.requests ?? 0,
+                          }),
+                        },
+                      ].map((filter) => (
+                        <button
+                          key={filter.key}
+                          type="button"
+                          onClick={() => {
+                            setMessagesCategory(filter.key);
+                            setMessagesPage(1);
+                          }}
+                          className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                            messagesCategory === filter.key
+                              ? 'bg-gold text-slate-950 font-semibold'
+                              : 'text-muted hover:text-text'
+                          }`}
+                        >
+                          {filter.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {messagesError && (
+                    <div className="rounded-[var(--radius-card)] border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-text">
+                      <p className="font-medium text-rose-200/90">{messagesError}</p>
+                      <button
+                        type="button"
+                        className="text-gold hover:underline mt-2 cursor-pointer"
+                        onClick={() => reloadMessages()}
+                      >
+                        {t('common.tryAgain', 'Try again')}
+                      </button>
+                    </div>
+                  )}
+
+                  {messagesLoading && guestMessages.length === 0 && !messagesError && (
+                    <p className="text-xs text-muted flex items-center gap-2 py-8 justify-center">
+                      <Loader2 className="w-4 h-4 animate-spin text-gold" aria-hidden />
+                      {t('account.loadingMessages', 'Loading your messages…')}
+                    </p>
+                  )}
+
+                  {!messagesLoading && !messagesError && guestMessages.length === 0 && (
+                    <div className="text-center py-16 bg-surface/50 border border-border rounded-[var(--radius-card)] px-6">
+                      <MessageSquare className="w-10 h-10 text-gold/50 mx-auto mb-3" aria-hidden />
+                      <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
+                        {t(
+                          'account.messagesEmpty',
+                          'You have not submitted any reviews or guest messages yet. Reviews, inquiries, and reservation notes will appear here.'
+                        )}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="mt-4"
+                        onClick={() => navigate(ROUTES.accountBookings)}
+                      >
+                        {t('account.myReservations', 'My Reservations')}
+                      </Button>
+                    </div>
+                  )}
+
+                  {guestMessages.length > 0 && (
+                    <ul className="space-y-4">
+                      {guestMessages.map((item) => (
+                        <li key={item.id}>
+                          <AccountMessageCard
+                            item={item}
+                            user={user}
+                            language={language}
+                            t={t}
+                            onEdit={handleEditMessage}
+                            onDelete={handleDeleteMessage}
+                            deleteLoading={deletingMessageId === item.id}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {messagesPagination && messagesPagination.last_page > 1 && (
+                    <ListPagination
+                      page={messagesPagination.current_page}
+                      totalPages={messagesPagination.last_page}
+                      total={messagesPagination.total}
+                      startIndex={
+                        (messagesPagination.current_page - 1) * messagesPagination.per_page + 1
+                      }
+                      endIndex={Math.min(
+                        messagesPagination.current_page * messagesPagination.per_page,
+                        messagesPagination.total
+                      )}
+                      onPageChange={setMessagesPage}
                       language={language}
                     />
                   )}
@@ -1573,6 +1741,9 @@ export const AccountPage = () => {
                                   currency={currency}
                                   imageSrc={diningLineImage(line)}
                                   fallbackImage={MARKETING_IMAGES.dining ?? BOOKING_ROOM_IMAGE_FALLBACK}
+                                  t={t}
+                                  orderStatus={order.status}
+                                  showDishLink
                                 />
                               ))}
                             </ul>
@@ -1646,7 +1817,7 @@ export const AccountPage = () => {
                       </p>
                     </div>
                   ) : favoritesLoading ? (
-                    <p className="text-xs text-muted">{language === 'km' ? 'កំពុងផ្ទុក…' : 'Loading saved items…'}</p>
+                    <p className="text-xs text-muted">{t('account.loadingSavedItems', 'Loading saved items…')}</p>
                   ) : (
                     <>
                       {favoriteResorts.length > 0 && (
@@ -1834,9 +2005,7 @@ export const AccountPage = () => {
                       {t('account.settings', 'Preferences & Profile')}
                     </h2>
                     <p className="text-xs text-muted">
-                      {language === 'km'
-                        ? 'គ្រប់គ្រងព័ត៌មានផ្ទាល់ខ្លួន និងការកំណត់ការបង្ហាញកម្មវិធី'
-                        : 'Manage your personal information and application preferences'}
+                      {t('account.settingsSubtitle', 'Manage your personal information and application preferences')}
                     </p>
                   </div>
 
@@ -1908,11 +2077,11 @@ export const AccountPage = () => {
 
                   <form onSubmit={handleSaveSettings} className="bg-surface border border-border p-6 rounded-[var(--radius-card)] space-y-4">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-text font-serif pb-2 border-b border-border">
-                      {language === 'km' ? 'ព័ត៌មានភ្ញៀវស្នាក់នៅ' : 'Resident Information'}
+                      {t('account.residentInformation', 'Resident Information')}
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <Input
-                        label={language === 'km' ? 'ឈ្មោះពេញស្របច្បាប់' : 'Full Legal Name'}
+                        label={t('account.fullLegalName', 'Full Legal Name')}
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         error={profileFieldErrors.name}
@@ -1928,21 +2097,11 @@ export const AccountPage = () => {
                       label={t('contact.email', 'Email Address')}
                       value={user.email}
                       disabled
-                      helperText={
-                        language === 'km'
-                          ? `អ៊ីមែលនេះភ្ជាប់ជាមួយគណនី${user?.memberTier ? ' ' + user.memberTier : ''} របស់អ្នក។`
-                          : `Email is bound to your ${user?.memberTier || 'resident'} account.`
-                      }
+                      helperText={t('account.emailBoundHelper', 'Email is bound to your {tier} account.', { tier: user?.memberTier || t('account.residentAccountTier', 'resident') })}
                     />
                     <div className="pt-2">
                       <Button type="submit" variant="gold" size="sm" disabled={profileSaving}>
-                        {profileSaving
-                          ? language === 'km'
-                            ? 'កំពុងរក្សាទុក…'
-                            : 'Saving…'
-                          : language === 'km'
-                            ? 'រក្សាទុកការផ្លាស់ប្តូរ'
-                            : 'Save Profile Changes'}
+                        {profileSaving ? t('account.saving', 'Saving…') : t('account.saveProfileChanges', 'Save Profile Changes')}
                       </Button>
                     </div>
                   </form>
@@ -1952,7 +2111,7 @@ export const AccountPage = () => {
                     className="bg-surface border border-border p-6 rounded-[var(--radius-card)] space-y-4"
                   >
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-text font-serif pb-2 border-b border-border">
-                      {language === 'km' ? 'សុវត្ថិភាពគណនី' : 'Account Security'}
+                      {t('account.accountSecurity', 'Account Security')}
                     </h3>
                     <p className="text-[11px] text-muted">
                       <Link
@@ -1962,9 +2121,7 @@ export const AccountPage = () => {
                         {t('auth.forgotPassword', 'Forgot password?')}
                       </Link>
                       {' · '}
-                      {language === 'km'
-                        ? 'ផ្ញើលេខកូដ OTP តាមអ៊ីមែលដើម្បីកំណត់ពាក្យសម្ងាត់ឡើងវិញ'
-                        : 'Send a verification code to your email to reset your password'}
+                      {t('account.passwordResetHint', 'Send a verification code to your email to reset your password')}
                     </p>
                     {passwordError && (
                       <div className="p-3 rounded-[var(--radius-button)] bg-error/10 border border-error/30 text-xs text-error">
@@ -1972,7 +2129,7 @@ export const AccountPage = () => {
                       </div>
                     )}
                     <Input
-                      label={language === 'km' ? 'ពាក្យសម្ងាត់បច្ចុប្បន្ន' : 'Current password'}
+                      label={t('account.currentPassword', 'Current password')}
                       type="password"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
@@ -1982,7 +2139,7 @@ export const AccountPage = () => {
                     />
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <Input
-                        label={language === 'km' ? 'ពាក្យសម្ងាត់ថ្មី' : 'New password'}
+                        label={t('account.newPassword', 'New password')}
                         type="password"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
@@ -2001,52 +2158,46 @@ export const AccountPage = () => {
                       />
                     </div>
                     <Button type="submit" variant="outline" size="sm" disabled={passwordSaving}>
-                      {passwordSaving
-                        ? language === 'km'
-                          ? 'កំពុងធ្វើបច្ចុប្បន្នភាព…'
-                          : 'Updating…'
-                        : language === 'km'
-                          ? 'ផ្លាស់ប្តូរពាក្យសម្ងាត់'
-                          : 'Change Password'}
+                      {passwordSaving ? t('account.updating', 'Updating…') : t('account.changePassword', 'Change Password')}
                     </Button>
                   </form>
 
                   <div className="bg-surface border border-border p-6 rounded-[var(--radius-card)] space-y-4">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-text font-serif pb-2 border-b border-border">
-                      {language === 'km' ? 'ការកំណត់ការបង្ហាញកម្មវិធី' : 'Application Display Settings'}
+                      {t('account.applicationDisplaySettings', 'Application Display Settings')}
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div className="p-4 rounded-[var(--radius-button)] bg-bg border border-border flex items-center justify-between">
                         <div className="space-y-0.5">
                           <span className="text-xs font-semibold text-text block">
-                            {language === 'km' ? 'ផ្ទៃពណ៌កម្មវិធី' : 'Display Theme'}
+                            {t('account.displayTheme', 'Display Theme')}
                           </span>
                           <span className="text-[11px] text-muted capitalize">{theme} Mode</span>
                         </div>
                         <Button variant="outline" size="sm" onClick={toggleTheme}>
-                          {language === 'km' ? 'ប្តូរ' : 'Toggle'}
+                          {t('account.toggleTheme', 'Toggle')}
                         </Button>
                       </div>
 
                       <div className="p-4 rounded-[var(--radius-button)] bg-bg border border-border flex items-center justify-between">
                         <div className="space-y-0.5">
                           <span className="text-xs font-semibold text-text block">
-                            {language === 'km' ? 'រូបិយប័ណ្ណ' : 'Currency'}
+                            {t('account.currency', 'Currency')}
                           </span>
                           <span className="text-[11px] text-muted">{currency}</span>
                         </div>
                         <Button variant="outline" size="sm" onClick={toggleCurrency}>
-                          {language === 'km' ? 'ប្តូរ' : 'Switch'}
+                          {t('account.switchCurrency', 'Switch')}
                         </Button>
                       </div>
 
                       <div className="p-4 rounded-[var(--radius-button)] bg-bg border border-border flex items-center justify-between">
                         <div className="space-y-0.5">
                           <span className="text-xs font-semibold text-text block">
-                            {language === 'km' ? 'ភាសា' : 'Language'}
+                            {t('account.language', 'Language')}
                           </span>
                           <span className="text-[11px] text-muted uppercase">
-                            {language === 'km' ? 'ភាសាខ្មែរ (KM)' : 'English (EN)'}
+                            {t(`account.languageDisplay.${language}`, 'English (EN)')}
                           </span>
                         </div>
                         <Button
@@ -2054,7 +2205,7 @@ export const AccountPage = () => {
                           size="sm"
                           onClick={() => setLanguage(language === 'en' ? 'km' : 'en')}
                         >
-                          {language === 'km' ? 'English' : 'ភាសាខ្មែរ'}
+                          {t(`account.languageSwitch.${language}`, 'English')}
                         </Button>
                       </div>
                     </div>
@@ -2070,8 +2221,8 @@ export const AccountPage = () => {
         <Modal
           isOpen={true}
           onClose={() => setSelectedBookingForDetail(null)}
-          title={`${language === 'km' ? 'វិញ្ញាបនបត្រកក់បន្ទប់' : 'Reservation Voucher'} #${selectedBookingForDetail.id}`}
-          subtitle={language === 'km' ? 'បង្កាន់ដៃផ្លូវការរបស់សូឡារ៉ា' : 'Official Solara Guest Receipt'}
+          title={`${t('account.voucherModalTitle', 'Reservation Voucher')} #${selectedBookingForDetail.id}`}
+          subtitle={t('account.voucherModalSubtitle', 'Official Solara Guest Receipt')}
           maxWidth="2xl"
         >
           <div className="space-y-6 text-xs text-left">
@@ -2082,16 +2233,16 @@ export const AccountPage = () => {
                 </h4>
                 <p className="text-xs text-gold">{selectedBookingForDetail.resortName}</p>
                 <p className="text-muted mt-1">
-                  {t('common.date', 'Dates')}: {selectedBookingForDetail.checkIn} to {selectedBookingForDetail.checkOut} ({selectedBookingForDetail.nights} {t('common.nights', 'nights')})
+                  {t('common.date', 'Dates')}: {selectedBookingForDetail.checkIn} {t('common.dateRangeTo', 'to')} {selectedBookingForDetail.checkOut} ({formatNights(selectedBookingForDetail.nights, language)})
                 </p>
                 <p className="text-muted">
-                  {t('search.guestsRooms', 'Guests')}: {selectedBookingForDetail.guests.adults} {t('search.guests', 'Adults')}, {selectedBookingForDetail.guests.children} {t('search.guests', 'Children')}
+                  {t('search.guestsRooms', 'Guests')}: {selectedBookingForDetail.guests.adults} {t('search.adults', 'Adults')}, {selectedBookingForDetail.guests.children} {t('search.children', 'Children')}
                 </p>
               </div>
               <div className="text-right">
                 <span className="text-[10px] text-muted block uppercase">{t('common.status', 'Status')}</span>
                 <span className="font-bold text-emerald-400 uppercase tracking-wider">
-                  {selectedBookingForDetail.paymentStatus === 'paid' ? (language === 'km' ? 'បានបង់រួច' : 'paid') : selectedBookingForDetail.paymentStatus}
+                  {selectedBookingForDetail.paymentStatus === 'paid' ? t('account.paid', 'paid') : selectedBookingForDetail.paymentStatus}
                 </span>
               </div>
             </div>
@@ -2102,11 +2253,11 @@ export const AccountPage = () => {
                 <span>{formatCurrency(selectedBookingForDetail.pricing.nightsTotal, currency)}</span>
               </div>
               <div className="flex justify-between text-muted">
-                <span>{t('booking.serviceFee', 'Resort Service Fee (10%)')}</span>
+                <span>{t('booking.serviceFee', 'Resort Service Fee')}</span>
                 <span>{formatCurrency(selectedBookingForDetail.pricing.serviceFee, currency)}</span>
               </div>
               <div className="flex justify-between text-muted">
-                <span>{t('booking.tax', 'Taxes & Levies (11%)')}</span>
+                <span>{t('booking.tax', 'Government Tax & Levies')}</span>
                 <span>{formatCurrency(selectedBookingForDetail.pricing.tax, currency)}</span>
               </div>
               <div className="flex justify-between text-text font-bold text-sm pt-2 border-t border-border/60">
@@ -2135,7 +2286,7 @@ export const AccountPage = () => {
                   window.print();
                 }}
               >
-                {language === 'km' ? 'បោះពុម្ពវិញ្ញាបនបត្រ' : 'Print Voucher'}
+                {t('account.printVoucher', 'Print Voucher')}
               </Button>
               <Button
                 variant="outline"
@@ -2198,8 +2349,26 @@ export const AccountPage = () => {
         onSubmitted={async () => {
           addToast(t('account.reviewUpdated', 'Review updated.'), 'success');
           await reloadMyGuestReviews();
+          invalidateMessages();
+          await reloadMessages();
+        }}
+      />
+
+      <DishReviewFormModal
+        isOpen={Boolean(editingDishMessage)}
+        onClose={() => setEditingDishMessage(null)}
+        dish={editingDishMessage?.dish}
+        editingReview={editingDishMessage?.review}
+        dishId={editingDishMessage?.dishId}
+        t={t}
+        language={language}
+        onSubmitted={async () => {
+          addToast(t('account.reviewUpdated', 'Review updated.'), 'success');
+          invalidateMessages();
+          await reloadMessages();
         }}
       />
     </div>
+    </PageDataGate>
   );
 };

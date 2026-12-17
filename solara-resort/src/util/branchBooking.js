@@ -1,18 +1,20 @@
 import { addDaysToIsoDate } from './bookingAvailability.js';
+import { todayLocalIso } from './dateUtils.js';
 import { buildBookingPath } from './bookingSelection.js';
+import { normalizeRoomIds } from './roomIds.js';
 
 export function todayIsoDate() {
-  const today = new Date();
-  const y = today.getFullYear();
-  const m = String(today.getMonth() + 1).padStart(2, '0');
-  const d = String(today.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return todayLocalIso();
 }
 
-/** Default stay on branch detail: check-in today, two nights. */
+/** Default stay on branch detail: check-in today, one night. */
 export function defaultBranchStayDates() {
   const checkIn = todayIsoDate();
-  return { checkIn, checkOut: addDaysToIsoDate(checkIn, 2) };
+  return {
+    checkIn,
+    checkOut: addDaysToIsoDate(checkIn, 1),
+    nights: 1,
+  };
 }
 
 export function branchAsBookingResort(branch) {
@@ -57,10 +59,19 @@ export function buildBranchBookingDraftUpdates({ branch, room, stay, bookingDraf
   };
 }
 
-export function buildBranchBookingPath({ room, stay, bookingDraft, couponCode }) {
+export function buildBranchBookingPath({ room, stay, bookingDraft, couponCode, roomIds }) {
   const resolved = resolveBranchStayCriteria(stay, bookingDraft);
+  const ids =
+    Array.isArray(roomIds) && roomIds.length
+      ? roomIds
+      : room?.id
+        ? normalizeRoomIds(bookingDraft).includes(Number(room.id))
+          ? normalizeRoomIds(bookingDraft)
+          : [...normalizeRoomIds(bookingDraft), Number(room.id)]
+        : normalizeRoomIds(bookingDraft);
+
   return buildBookingPath({
-    roomId: room?.id,
+    roomIds: ids.length ? ids : room?.id ? [room.id] : [],
     checkIn: resolved.checkIn,
     checkOut: resolved.checkOut,
     adults: resolved.adults,

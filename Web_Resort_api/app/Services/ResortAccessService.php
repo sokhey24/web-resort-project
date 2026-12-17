@@ -13,8 +13,9 @@ class ResortAccessService
 {
     public function bypassesResortScope(?User $user): bool
     {
-        if (! $user) {
-            return true;
+        // Fail closed: an unauthenticated / missing user never bypasses resort scoping.
+        if ($user === null) {
+            return false;
         }
 
         if ($user->isAdmin()) {
@@ -44,6 +45,10 @@ class ResortAccessService
         string $column = 'resort_id',
         mixed $filterResortId = null
     ): void {
+        if (! str_contains($column, '.')) {
+            $column = $query->getModel()->getTable().'.'.$column;
+        }
+
         $filterId = $filterResortId ? (int) $filterResortId : null;
 
         if ($this->bypassesResortScope($user)) {

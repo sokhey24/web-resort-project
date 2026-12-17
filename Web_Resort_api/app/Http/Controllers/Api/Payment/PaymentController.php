@@ -10,6 +10,7 @@ use App\Services\PaymentReceiptService;
 use App\Services\PaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class PaymentController extends Controller
 {
@@ -24,7 +25,7 @@ class PaymentController extends Controller
             'page' => 'sometimes|integer|min:1',
             'per_page' => 'sometimes|integer|min:1|max:50',
             'search' => 'nullable|string|max:255',
-            'status' => 'nullable|in:all,pending,paid,failed,refunded',
+            'status' => 'nullable|in:all,pending,paid,failed,refunded,reconciliation_needed',
             'source' => 'nullable|in:resort,restaurant,all',
             'payment_method' => 'nullable|string|max:50',
             'resort_id' => 'nullable|integer|exists:resorts,id',
@@ -35,11 +36,14 @@ class PaymentController extends Controller
             'year' => 'nullable|integer|min:2000',
             'date_from' => 'nullable|date',
             'date_to' => 'nullable|date',
+            'sort_by' => 'nullable|in:amount,paid_at,created_at,status',
+            'sort_dir' => 'nullable|in:asc,desc',
         ]);
 
         $filters = $request->only([
             'page', 'per_page', 'search', 'status', 'payment_method',
             'source', 'resort_id', 'branch_id', 'booking_id', 'date', 'month', 'year', 'date_from', 'date_to',
+            'sort_by', 'sort_dir',
         ]);
         $filters['source'] = $request->input('source', 'resort');
 
@@ -110,6 +114,26 @@ class PaymentController extends Controller
         return response()->json(['success' => true]);
     }
 
+    public function reconcile(Request $request, Payment $payment): JsonResponse
+    {
+        $this->payments->assertAccessible($payment, $request->user());
+
+        $validated = $request->validate([
+            'action' => ['required', 'in:reassign,refund,force'],
+            'booking_id' => ['required_if:action,reassign', 'nullable', 'integer', 'exists:bookings,id'],
+            'reason' => ['nullable', 'string', 'max:500'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $updated = $this->payments->reconcilePayment($payment, $request->user(), $validated);
+        $this->receiptService->auditLog($request->user()->id, 'reconciled payment', $updated, $request->ip());
+
+        return response()->json([
+            'success' => true,
+            'data' => $this->receiptService->buildReceiptData($updated),
+        ]);
+    }
+
     public function refund(Request $request, Payment $payment): JsonResponse
     {
         $this->payments->assertAccessible($payment, $request->user());
@@ -155,6 +179,8 @@ class PaymentController extends Controller
             'note' => 'nullable|string|max:1000',
         ]);
 
+        $validated['status'] = $validated['status'] ?? 'pending';
+
         $payment = $this->payments->createResortPayment($validated, $request->user());
         $this->receiptService->auditLog($request->user()->id, 'created payment', $payment, $request->ip());
 
@@ -195,18 +221,37 @@ class PaymentController extends Controller
         $validated = $request->validate([
             'source' => ['required', 'in:restaurant'],
             'reference_id' => ['required', 'integer'],
-            'user_id' => ['required', 'exists:users,id'],
+            'user_id' => ['nullable', 'exists:users,id'],
             'currency' => ['nullable', 'string', 'max:10'],
             'payment_method' => ['required', 'string', 'max:50'],
             'gateway' => ['nullable', 'string', 'max:50'],
             'payment_reference' => ['nullable', 'string', 'max:100'],
-            'status' => ['required', 'in:pending,paid,failed,refunded'],
+            'status' => ['nullable', 'in:pending,paid,failed,refunded'],
             'paid_at' => ['nullable', 'date'],
             'subtotal' => ['nullable', 'numeric', 'min:0'],
             'discount' => ['nullable', 'numeric', 'min:0'],
             'tax' => ['nullable', 'numeric', 'min:0'],
             'service_charge' => ['nullable', 'numeric', 'min:0'],
         ]);
+
+        $actor = $request->user();
+        $isStaff = ! $actor->isGuestAccount()
+            && ($actor->hasPermission('restaurant.billing.manage') || $actor->hasPermission('payments.create'));
+
+        $validated['status'] = $validated['status'] ?? 'pending';
+
+        if (! $isStaff) {
+            // Non-staff callers can never assign a payment to another user or mark it settled.
+            if (isset($validated['user_id']) && (int) $validated['user_id'] !== (int) $actor->id) {
+                abort(403, 'You are not allowed to create payments for another user.');
+            }
+            if ($validated['status'] !== 'pending') {
+                abort(403, 'You are not allowed to set the payment status.');
+            }
+            $validated['user_id'] = $actor->id;
+        } elseif (empty($validated['user_id'])) {
+            throw ValidationException::withMessages(['user_id' => ['The user id field is required.']]);
+        }
 
         $validated['reference_type'] = FoodOrder::class;
         $validated['created_by'] = $request->user()->id;

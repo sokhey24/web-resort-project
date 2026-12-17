@@ -1,21 +1,34 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { Breadcrumb, Button, Segmented, Tag } from "antd";
-import { MdAccountBalance, MdOpenInNew, MdLanguage } from "react-icons/md";
-import { Link, useLocation } from "react-router-dom";
+import { MdAccountBalance, MdLanguage, MdOpenInNew, MdPlace } from "react-icons/md";
+import { Link, useSearchParams } from "react-router-dom";
 import { useDarkMode } from "../../util/DarkModeContext";
 import ResortBrandProfile from "./ResortBrandProfile";
-import ResortWebContentEditor, { SITE_URL, TAB_PREVIEW } from "./ResortWebContentEditor";
+import ResortWebContentEditor, { GuestSitePreviewActions, SITE_URL } from "./ResortWebContentEditor";
+import Branch_Editor from "./Branch_Editor";
 
 export default function Manage_Resort() {
   const dark = useDarkMode();
-  const location = useLocation();
-  const brandOnly = location.pathname.includes("brand-profile");
-
+  const [searchParams, setSearchParams] = useSearchParams();
   const [mainTab, setMainTab] = useState("website");
   const [cmsTab, setCmsTab] = useState("hero");
+  const [branchEditorId, setBranchEditorId] = useState(null);
 
-  const previewPath = TAB_PREVIEW[cmsTab] || "/";
-  const previewUrl = `${SITE_URL}${previewPath}`;
+  useEffect(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "branch_editor") {
+      setMainTab("branch");
+      const raw = searchParams.get("branch_id");
+      if (raw) setBranchEditorId(Number(raw) || null);
+      setSearchParams({}, { replace: true });
+      return;
+    }
+    if (tab === "brand" || tab === "website" || tab === "branch") {
+      setMainTab(tab);
+    }
+  }, [searchParams, setSearchParams]);
+
+  const branchPreviewUrl = `${SITE_URL}/facilities`;
 
   const pageBg = dark ? "bg-gray-900" : "bg-[#F0F4F8]";
   const headerBar = dark
@@ -36,6 +49,15 @@ export default function Manage_Resort() {
       {
         label: (
           <span className="inline-flex items-center justify-center gap-2 px-1 py-0.5 font-semibold text-sm">
+            <MdPlace size={18} />
+            Sanctuary / Branch Editor
+          </span>
+        ),
+        value: "branch",
+      },
+      {
+        label: (
+          <span className="inline-flex items-center justify-center gap-2 px-1 py-0.5 font-semibold text-sm">
             <MdAccountBalance size={18} />
             Brand profile
           </span>
@@ -46,17 +68,13 @@ export default function Manage_Resort() {
     []
   );
 
-  if (brandOnly) {
-    return <ResortBrandProfile showPageHeader />;
-  }
-
   return (
     <div
       className={`w-full min-h-screen ${pageBg}`}
       style={{ fontFamily: "Inter, Poppins, sans-serif" }}
     >
       <header
-        className={`sticky top-0 z-20 border-b backdrop-blur-md px-4 sm:px-6 lg:px-8 py-5 shadow-sm ${headerBar}`}
+        className={`sticky top-0 z-20 border-b backdrop-blur-md px-6 lg:px-8 py-5 shadow-sm ${headerBar}`}
       >
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="space-y-3 min-w-0">
@@ -90,42 +108,49 @@ export default function Manage_Resort() {
               </code>
             </div>
             <p className={`text-sm m-0 max-w-2xl ${dark ? "text-gray-400" : "text-[#829AB1]"}`}>
-              Headless CMS and central brand profile for the guest experience.
+              Headless CMS, sanctuary branch pages, and central brand profile for the guest experience.
             </p>
           </div>
 
           {mainTab === "website" && (
+            <GuestSitePreviewActions
+              tabKey={cmsTab}
+              size="large"
+              primaryClassName="manage-resort-preview-btn !h-11 !px-5 !font-semibold !bg-[#FF6B00] hover:!bg-[#e05e00] !border-none shrink-0"
+            />
+          )}
+          {mainTab === "branch" && (
             <Button
-              type="primary"
+              type="default"
               size="large"
               icon={<MdOpenInNew />}
-              href={previewUrl}
+              href={branchPreviewUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="manage-resort-preview-btn !h-11 !px-5 !font-semibold !bg-[#FF6B00] hover:!bg-[#e05e00] !border-none shrink-0"
+              className="!h-11 !px-5 !font-semibold shrink-0"
             >
-              Open Guest Website ↗
+              Branch listings ↗
             </Button>
           )}
         </div>
       </header>
 
-      <div className="w-full px-4 sm:px-6 lg:px-8 py-6">
+      <div className="w-full px-6 lg:px-8 py-6">
         <Segmented
           block
           size="large"
           value={mainTab}
           onChange={setMainTab}
           options={mainTabOptions}
-          className={`manage-resort-segment mb-6 max-w-xl ${dark ? "manage-resort-segment-dark" : ""}`}
+          className={`manage-resort-segment mb-6 max-w-3xl ${dark ? "manage-resort-segment-dark" : ""}`}
         />
 
         <div className="w-full">
-          {mainTab === "website" ? (
+          {mainTab === "website" && (
             <ResortWebContentEditor activeTab={cmsTab} onActiveTabChange={setCmsTab} />
-          ) : (
-            <ResortBrandProfile showPageHeader={false} />
           )}
+          {mainTab === "branch" && <Branch_Editor initialBranchId={branchEditorId} />}
+          {mainTab === "brand" && <ResortBrandProfile showPageHeader={false} />}
         </div>
       </div>
     </div>

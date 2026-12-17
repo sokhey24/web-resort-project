@@ -1,5 +1,6 @@
 import { Tooltip } from "antd";
 import { FaMoneyBillWave } from "react-icons/fa";
+import { useTranslation } from "../../i18n";
 import { buildComparisonTooltip, comparisonAriaLabel } from "../../util/revenueComparison";
 
 function formatRevenueAmount(value) {
@@ -28,7 +29,27 @@ export default function RevenueStatCard({
   comparisonError,
   periodLabel,
   canCompare,
+  onClick,
+  detailKey = "total_revenue",
+  clickable = true,
 }) {
+  const { t, dict } = useTranslation();
+  const dashboard = dict?.dashboard ?? {};
+  const isInteractive = clickable && Boolean(onClick && detailKey) && !loading;
+
+  const localizedPeriodLabel = (() => {
+    if (!periodLabel) return dashboard.vsPreviousPeriod || "vs previous period";
+    const byEnglish = {
+      "vs previous day": dashboard.vsPreviousDay,
+      "vs previous month": dashboard.vsPreviousMonth,
+      "vs previous year": dashboard.vsPreviousYear,
+    };
+    return byEnglish[periodLabel] ?? periodLabel;
+  })();
+
+  const handleActivate = () => {
+    if (isInteractive) onClick(detailKey);
+  };
   const showValue = loading ? null : formatRevenueAmount(revenue);
 
   const tooltipTitle =
@@ -40,9 +61,21 @@ export default function RevenueStatCard({
 
   return (
     <div
-      className={`rounded-xl border p-4 transition-shadow hover:shadow-md ${
-        dark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"
-      }`}
+      role={isInteractive ? "button" : undefined}
+      tabIndex={isInteractive ? 0 : undefined}
+      onClick={handleActivate}
+      onKeyDown={(e) => {
+        if (isInteractive && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          handleActivate();
+        }
+      }}
+      aria-label={isInteractive ? `View details for ${title}` : undefined}
+      className={`rounded-xl border p-4 transition-all duration-200 ${
+        isInteractive
+          ? "cursor-pointer hover:shadow-lg hover:border-amber-500/40 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50"
+          : "hover:shadow-md"
+      } ${dark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200/80 shadow-sm"}`}
     >
       <div className="flex items-start justify-between gap-2 mb-3">
         <span
@@ -77,11 +110,11 @@ export default function RevenueStatCard({
               <div className={`h-4 w-40 rounded animate-pulse ${dark ? "bg-slate-800" : "bg-slate-100"}`} />
             ) : comparisonError ? (
               <p className={`text-xs ${dark ? "text-slate-400" : "text-slate-500"}`}>
-                Comparison unavailable
+                {t("stats.comparisonUnavailable", "Comparison unavailable")}
               </p>
             ) : !canCompare ? (
               <p className={`text-xs ${dark ? "text-slate-500" : "text-slate-400"}`}>
-                Select day, month, or year to compare
+                {t("stats.selectDateToCompare", "Select day, month, or year to compare")}
               </p>
             ) : comparison ? (
               <Tooltip title={tooltipTitle} placement="bottom">
@@ -90,7 +123,9 @@ export default function RevenueStatCard({
                   aria-label={aria}
                 >
                   <span className="tabular-nums">{comparison.displayHeadline}</span>
-                  <span className={dark ? "text-slate-500" : "text-slate-400"}>{periodLabel}</span>
+                  <span className={dark ? "text-slate-500" : "text-slate-400"}>
+                    {localizedPeriodLabel}
+                  </span>
                 </p>
               </Tooltip>
             ) : null}

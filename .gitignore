@@ -1,2 +1,49 @@
-
 dashboard-resort-management.zip
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.cursor/
+
+# Secrets - ignore all environment files
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies and build output
+**/node_modules/
+**/vendor/
+**/dist/
+**/build/
+**/coverage/
+
+# Archives
+*.zip
+
+# Local payment sandbox dependencies
+Payment_process/vendor/
+
+# ==========================================
+# Solara Resort - Non-production files
+# ==========================================
+
+# Bakong reference / sample project
+/Payment_process/
+
+# API local testing and diagnostic scripts
+/Web_Resort_api/e2e_*.php
+/Web_Resort_api/scripts/diagnose_db.php
+/Web_Resort_api/scripts/check_admin_user.php
+/Web_Resort_api/scripts/list_roles.php
+/Web_Resort_api/scripts/repair_xampp_mariadb_privileges.ps1
+/Web_Resort_api/serve-mysql.ps1
+
+# Unused Laravel starter frontend
+/Web_Resort_api/resources/views/welcome.blade.php
+/Web_Resort_api/resources/js/
+/Web_Resort_api/resources/css/app.css
+/Web_Resort_api/vite.config.js
+/Web_Resort_api/package.json
+/Web_Resort_api/package-lock.json

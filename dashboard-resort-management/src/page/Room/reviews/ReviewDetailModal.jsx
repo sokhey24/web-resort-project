@@ -60,7 +60,7 @@ export default function ReviewDetailModal({
       open={open}
       onCancel={onClose}
       footer={null}
-      destroyOnClose
+      destroyOnHidden
     >
       {review && (
         <div>

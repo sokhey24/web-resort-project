@@ -18,11 +18,13 @@ import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import { RoomCardSkeleton, Skeleton } from '../../components/ui/Skeleton.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { paginateItems } from '../../util/paginateList.js';
+import { formatGuests } from '../../util/formatters.js';
+import { CatalogListLoadingPanel } from '../../components/common/CatalogListLoading.jsx';
 
 const ROOMS_PAGE_SIZE = 3;
 
 function MainSolaraRoomTile({ room, currency, branchLocation, onExplore }) {
-  const { t, localize } = useApp();
+  const { t, localize, language } = useApp();
   const item = localize ? localize(room) : room;
   const guests = (item.capacity?.adults ?? 0) + (item.capacity?.children ?? 0);
   const locationLabel = item.branchLocation ?? branchLocation;
@@ -69,7 +71,7 @@ function MainSolaraRoomTile({ room, currency, branchLocation, onExplore }) {
         <div className="grid grid-cols-2 gap-2 text-[11px] text-muted">
           <span className="flex items-center gap-1">
             <Users className="w-3.5 h-3.5 text-gold shrink-0" />
-            {guests} {t('search.guests', 'Guests')}
+            {formatGuests(guests, language)}
           </span>
           <span className="flex items-center gap-1">
             <BedDouble className="w-3.5 h-3.5 text-gold shrink-0" />
@@ -100,38 +102,6 @@ function MainSolaraRoomTile({ room, currency, branchLocation, onExplore }) {
   );
 }
 
-function FlagshipSkeleton() {
-  return (
-    <div className="space-y-10 animate-pulse">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-        <div className="space-y-3 flex-1">
-          <Skeleton className="h-3 w-32" />
-          <Skeleton className="h-10 w-2/3 max-w-md" />
-          <Skeleton className="h-4 w-48" />
-        </div>
-        <Skeleton className="h-16 w-full max-w-lg rounded-[var(--radius-card)]" />
-      </div>
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
-        <Skeleton className="lg:col-span-3 aspect-[16/10] lg:min-h-[320px] rounded-[var(--radius-card)]" />
-        <div className="lg:col-span-2 flex gap-2 lg:flex-col">
-          <Skeleton className="w-28 lg:w-full aspect-[4/3] rounded-[var(--radius-button)]" />
-          <Skeleton className="w-28 lg:w-full aspect-[4/3] rounded-[var(--radius-button)] hidden lg:block" />
-        </div>
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {Array.from({ length: 4 }, (_, i) => (
-          <Skeleton key={i} className="h-24 rounded-[var(--radius-card)]" />
-        ))}
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        <RoomCardSkeleton />
-        <RoomCardSkeleton />
-        <RoomCardSkeleton />
-      </div>
-    </div>
-  );
-}
-
 export function MainsolaraResort({
   branch,
   rooms = [],
@@ -150,6 +120,8 @@ export function MainsolaraResort({
     return urls;
   }, [item]);
   const [heroImage, setHeroImage] = useState(gallery[0]);
+  const hasGallery = Array.isArray(gallery) && gallery.length > 1;
+  const heroColSpan = hasGallery ? 'lg:col-span-3' : 'lg:col-span-5';
 
   const roomPagination = useMemo(
     () => paginateItems(rooms, roomPage, ROOMS_PAGE_SIZE),
@@ -206,7 +178,12 @@ export function MainsolaraResort({
           />
         )}
 
-        {loading && !error && <FlagshipSkeleton />}
+        {loading && !error && (
+          <CatalogListLoadingPanel
+            message={t('common.loadingBranch')}
+            className="min-h-[min(45vh,24rem)]"
+          />
+        )}
 
         {!loading && !error && !item && (
           <p className="text-sm text-muted text-center py-8">
@@ -236,8 +213,10 @@ export function MainsolaraResort({
               )}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-5 gap-8 mb-12">
-              <div className="lg:col-span-3 rounded-[var(--radius-card)] overflow-hidden border border-border shadow-lg aspect-[16/10] lg:aspect-auto lg:min-h-[320px] relative bg-slate-900">
+            <div className="grid grid-cols-1 lg:grid-cols-5 gap-8 mb-12 items-stretch">
+              <div
+                className={`${heroColSpan} rounded-[var(--radius-card)] overflow-hidden border border-border shadow-lg aspect-[16/10] lg:aspect-auto lg:min-h-[340px] relative bg-slate-900 transition-all duration-300`}
+              >
                 {heroImage ? (
                   <img
                     src={heroImage}
@@ -245,22 +224,22 @@ export function MainsolaraResort({
                     className="w-full h-full object-cover absolute inset-0"
                   />
                 ) : (
-                  <div className="absolute inset-0 flex items-center justify-center text-xs text-muted">
+                  <div className="w-full h-full flex items-center justify-center text-xs text-muted">
                     {t('catalog.noImage', 'Image not provided')}
                   </div>
                 )}
               </div>
-              {gallery.length > 1 && (
-                <div className="lg:col-span-2 flex gap-2 overflow-x-auto lg:flex-col lg:overflow-visible">
-                  {gallery.map((src) => (
+              {hasGallery && (
+                <div className="lg:col-span-2 flex gap-3 overflow-x-auto lg:flex-col lg:overflow-visible">
+                  {gallery.map((src, index) => (
                     <button
-                      key={src}
+                      key={index}
                       type="button"
                       onClick={() => setHeroImage(src)}
-                      className={`shrink-0 w-28 lg:w-full aspect-[4/3] rounded-[var(--radius-button)] overflow-hidden border-2 transition-all cursor-pointer ${
+                      className={`relative shrink-0 rounded-xl overflow-hidden aspect-[16/10] lg:aspect-auto lg:h-[105px] border transition-all ${
                         heroImage === src
-                          ? 'border-gold opacity-100'
-                          : 'border-border opacity-70 hover:opacity-100'
+                          ? 'border-gold ring-2 ring-gold/20 shadow-md'
+                          : 'border-border/60 opacity-80 hover:opacity-100 hover:border-gold/50'
                       }`}
                     >
                       <img src={src} alt="" className="w-full h-full object-cover" />

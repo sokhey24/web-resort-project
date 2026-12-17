@@ -4,6 +4,7 @@ import { Button } from '../ui/Button.jsx';
 import { StarRatingInput } from './StarRating.jsx';
 import { submitGuestReview, updateGuestReview } from '../../services/api/reviewsApi.js';
 import { getApiErrorMessage, getValidationFieldErrors } from '../../services/api/errors.js';
+import { useReviewPolicy } from '../../hooks/useReviewPolicy.js';
 
 function roomOptionLabel(room) {
   const type = room.room_type_name || room.roomTypeName || 'Room';
@@ -21,6 +22,7 @@ export function ReviewFormModal({
   onSubmitted,
 }) {
   const isEdit = Boolean(editingReview?.id);
+  const { isRoomAutoPublish } = useReviewPolicy();
 
   const reviewableRooms = useMemo(() => {
     if (isEdit) return [];
@@ -75,21 +77,21 @@ export function ReviewFormModal({
 
     setSubmitting(true);
     try {
-      if (isEdit) {
-        await updateGuestReview(editingReview.id, {
-          rating,
-          title: title.trim() || undefined,
-          comment: comment.trim(),
-        });
-      } else {
-        await submitGuestReview({
-          room_id: Number(roomId),
-          rating,
-          title: title.trim() || undefined,
-          comment: comment.trim(),
-        });
-      }
-      onSubmitted?.();
+      const bookingApiId = booking?.apiId ?? booking?.id;
+      const saved = isEdit
+        ? await updateGuestReview(editingReview.id, {
+            rating,
+            title: title.trim() || undefined,
+            comment: comment.trim(),
+          })
+        : await submitGuestReview({
+            room_id: Number(roomId),
+            ...(bookingApiId != null ? { booking_id: Number(bookingApiId) } : {}),
+            rating,
+            title: title.trim() || undefined,
+            comment: comment.trim(),
+          });
+      onSubmitted?.(saved);
       onClose();
     } catch (err) {
       setFieldErrors(getValidationFieldErrors(err));
@@ -107,7 +109,15 @@ export function ReviewFormModal({
       subtitle={
         isEdit
           ? t('account.editReviewSubtitle', 'Update your pending review before it is published.')
-          : t('home.reviewModalSubtitle', 'Share feedback about your completed stay. Reviews are published after staff approval.')
+          : isRoomAutoPublish
+            ? t(
+                'home.reviewModalSubtitleAutoPublish',
+                'Share feedback about your completed stay. Approved reviews may appear on the site right away.'
+              )
+            : t(
+                'home.reviewModalSubtitle',
+                'Share feedback about your completed stay. Reviews are published after staff approval.'
+              )
       }
       maxWidth="lg"
     >

@@ -11,7 +11,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\RateLimiter;
+use App\Support\MediaDisk;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -35,6 +36,12 @@ class AuthController extends Controller
     }
     public function store(Request $request): JsonResponse
     {
+        if ($this->isDashboardClient($request)) {
+            return response()->json([
+                'message' => 'Self-registration is disabled. Ask an administrator to create your staff account.',
+            ], 403);
+        }
+
         $request->validate([
             'name'          => 'required|string|max:255',
             'email'         => 'required|email|unique:users,email',
@@ -54,12 +61,82 @@ class AuthController extends Controller
 
         $result = $this->service->register($data);
 
+        return response()->json($result, 201);
+    }
+
+    public function verifyRegistrationOtp(Request $request): JsonResponse
+    {
+        $request->validate([
+            'email' => 'required|email',
+            'otp'   => 'required|string|size:6',
+        ]);
+
+        $result = $this->service->verifyRegistrationOtp(
+            $request->input('email'),
+            $request->input('otp'),
+        );
+
+        if (!$result['verified']) {
+            return response()->json([
+                'verified' => false,
+                'message'  => $result['message'],
+            ], 422);
+        }
+
+        return response()->json($result);
+    }
+
+    public function resendRegistrationOtp(Request $request): JsonResponse
+    {
+        $request->validate(['email' => 'required|email|max:255']);
+
+        $email = $request->input('email');
+        $rateKey = 'resend-registration-otp:' . strtolower($email);
+
+        if (RateLimiter::tooManyAttempts($rateKey, 1)) {
+            $seconds = RateLimiter::availableIn($rateKey);
+
+            return response()->json([
+                'message' => "Please wait {$seconds} seconds before requesting another code.",
+            ], 429);
+        }
+
+        $user = User::where('email', $email)->first();
+
+        if (!$user) {
+            return response()->json([
+                'message' => 'If an account exists for this email, a new verification code has been sent.',
+            ]);
+        }
+
+        if ($user->hasVerifiedEmail()) {
+            return response()->json([
+                'message' => 'This email address is already verified. You may sign in.',
+            ]);
+        }
+
+        $wait = $this->service->secondsUntilRegistrationOtpResend($email);
+        if ($wait > 0) {
+            return response()->json([
+                'message' => "Please wait {$wait} seconds before requesting another code.",
+            ], 429);
+        }
+
+        try {
+            $this->service->sendRegistrationOtp($user);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => 'Unable to send the verification email. Please try again later.',
+            ], 503);
+        }
+
+        RateLimiter::hit($rateKey, AuthService::REGISTRATION_OTP_RESEND_SECONDS);
+
         return response()->json([
-            'message'      => 'User registered successfully',
-            'user'         => $result['user'],
-            'access_token' => $result['access_token'],
-            'token_type'   => $result['token_type'],
-        ], 201);
+            'message' => 'A new verification code has been sent to your email.',
+        ]);
     }
 
     public function login(Request $request): JsonResponse
@@ -81,6 +158,26 @@ class AuthController extends Controller
             return response()->json(
                 ['message' => 'Your account is inactive. Please contact the administrator.']
                 , 403);
+        }
+
+        if ($this->isDashboardClient($request) && ! $user->canAccessAdminPanel()) {
+            return response()->json([
+                'message' => 'This is a guest website account. Staff access is created by an administrator — use the email and password they provide.',
+            ], 403);
+        }
+
+        $dashboardStaff = $this->isDashboardClient($request) && $user->canAccessAdminPanel();
+
+        if ($dashboardStaff && $user->login_otp_required) {
+            return $this->issueEmailLoginOtpChallenge($user);
+        }
+
+        if (! $user->hasVerifiedEmail() && ! ($dashboardStaff && ! $user->login_otp_required)) {
+            return response()->json([
+                'message'               => 'Your email address is not verified. Please verify your email before signing in.',
+                'requires_verification' => true,
+                'email'                 => $user->email,
+            ], 403);
         }
 
         if ($this->twoFactor->isEnabled($user)) {
@@ -130,17 +227,139 @@ class AuthController extends Controller
         return $this->completeLogin($user, $request);
     }
 
+    public function verifyLoginOtp(Request $request): JsonResponse
+    {
+        $request->validate([
+            'challenge_token' => 'required|string|min:32',
+            'email'           => 'required|email',
+            'otp'             => 'required|string|size:6',
+        ]);
+
+        $cacheKey = 'login_otp_challenge:'.$request->challenge_token;
+        $userId = Cache::get($cacheKey);
+        $user = $userId ? User::find($userId) : null;
+
+        if (! $user || strtolower($user->email) !== strtolower(trim((string) $request->email))) {
+            return response()->json([
+                'message' => 'This verification session has expired. Please sign in again.',
+            ], 401);
+        }
+
+        $result = $this->service->verifyRegistrationOtp(
+            strtolower(trim((string) $request->email)),
+            $request->input('otp')
+        );
+
+        if (! ($result['verified'] ?? false)) {
+            return response()->json([
+                'message' => $result['message'] ?? 'Invalid or expired verification code.',
+            ], 422);
+        }
+
+        Cache::forget($cacheKey);
+        $user = $user->fresh(['roles']);
+
+        if ($this->twoFactor->isEnabled($user)) {
+            $challengeToken = Str::random(64);
+            Cache::put('2fa_challenge:'.$challengeToken, $user->id, now()->addMinutes(10));
+
+            return response()->json([
+                'message' => 'Two-factor authentication required.',
+                'two_factor_required' => true,
+                'challenge_token' => $challengeToken,
+            ]);
+        }
+
+        return $this->completeLogin($user, $request);
+    }
+
+    public function resendLoginOtp(Request $request): JsonResponse
+    {
+        $request->validate([
+            'challenge_token' => 'required|string|min:32',
+            'email'           => 'required|email',
+        ]);
+
+        $cacheKey = 'login_otp_challenge:'.$request->challenge_token;
+        $userId = Cache::get($cacheKey);
+        $user = $userId ? User::find($userId) : null;
+
+        if (! $user || strtolower($user->email) !== strtolower(trim((string) $request->email))) {
+            return response()->json([
+                'message' => 'This verification session has expired. Please sign in again.',
+            ], 401);
+        }
+
+        $rateKey = 'resend-login-otp:'.strtolower($user->email);
+        if (RateLimiter::tooManyAttempts($rateKey, 1)) {
+            $seconds = RateLimiter::availableIn($rateKey);
+
+            return response()->json([
+                'message' => "Please wait {$seconds} seconds before requesting a new code.",
+            ], 429);
+        }
+
+        try {
+            $this->service->sendRegistrationOtp($user);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'Unable to send the verification email. Please try again later.',
+            ], 503);
+        }
+
+        RateLimiter::hit($rateKey, AuthService::REGISTRATION_OTP_RESEND_SECONDS);
+
+        return response()->json([
+            'message' => 'A new verification code has been sent to your email.',
+        ]);
+    }
+
+    private function issueEmailLoginOtpChallenge(User $user): JsonResponse
+    {
+        $challengeToken = Str::random(64);
+        Cache::put('login_otp_challenge:'.$challengeToken, $user->id, now()->addMinutes(10));
+
+        try {
+            $this->service->sendRegistrationOtp($user);
+        } catch (\Throwable $e) {
+            Cache::forget('login_otp_challenge:'.$challengeToken);
+
+            return response()->json([
+                'message' => 'Unable to send login verification code. Please try again later.',
+            ], 503);
+        }
+
+        return response()->json([
+            'message' => 'A 6-digit verification code was sent to your email.',
+            'login_otp_required' => true,
+            'challenge_token' => $challengeToken,
+            'email' => $user->email,
+        ]);
+    }
+
+    private function isDashboardClient(Request $request): bool
+    {
+        return strtolower((string) $request->header('X-Solara-Client', '')) === 'resort-dashboard';
+    }
+
     private function completeLogin(User $user, Request $request): JsonResponse
     {
-        $device = substr((string) $request->userAgent(), 0, 120) ?: 'auth_token';
         $user = $user->fresh(['roles']);
+
+        if ($this->isDashboardClient($request) && ! $user->canAccessAdminPanel()) {
+            return response()->json([
+                'message' => 'This is a guest website account. Staff access is created by an administrator.',
+            ], 403);
+        }
+
+        $device = substr((string) $request->userAgent(), 0, 120) ?: 'auth_token';
 
         $incoming = $user->currentAccessToken();
         if (is_object($incoming) && method_exists($incoming, 'delete')) {
             $incoming->delete();
         }
 
-        $token = $user->createToken($device)->plainTextToken;
+        $token = $user->issueAccessToken($device)->plainTextToken;
         $this->profileService->recordLogin($user);
 
         return response()->json([
@@ -217,7 +436,7 @@ class AuthController extends Controller
         }
 
         if ($user->profile_image) {
-            Storage::disk('public')->delete($user->profile_image);
+            MediaDisk::delete($user->profile_image);
         }
 
         $user->delete();

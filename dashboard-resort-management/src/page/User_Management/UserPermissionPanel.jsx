@@ -26,7 +26,7 @@ const RESOURCE_LABELS = {
   "resort.staff":           "Staff",
   "resort.rooms":           "Rooms",
   "resort.bookings":        "Bookings",
-  "resort.guests":          "Guests",
+  "resort.guests":          "User Guests",
   "resort.checkin":         "Check-in",
   "resort.checkout":        "Check-out",
   "resort.payments":        "Payments",

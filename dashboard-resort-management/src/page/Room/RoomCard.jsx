@@ -1,5 +1,5 @@
 import { MdPeople, MdAttachMoney, MdEdit, MdVisibility, MdDelete } from "react-icons/md";
-import { Button } from "antd";
+import { Button, Tag } from "antd";
 import { useDarkMode } from "../../util/DarkModeContext";
 import { RoomStatusBadge } from "./RoomStatus.jsx";
 import RoomFeatureChips from "./RoomFeature.jsx";
@@ -8,7 +8,6 @@ import {
   effectiveDiscountPercent,
   primaryRoomImage,
   roomActionClass,
-  roomImageSrc,
   roomPageTitleClass,
   roomPageSubTextClass,
   roomCellTextClass,
@@ -33,9 +32,10 @@ export default function RoomCard({
   const subText = roomPageSubTextClass(dark);
   const bodyText = roomCellTextClass(dark);
   const card = roomCardHoverClass(dark);
-  const image = roomImageSrc(primaryRoomImage(room));
+  const image = primaryRoomImage(room);
   const typeName = room.room_type?.name || "Room";
   const capacity = room.room_type?.max_occupancy;
+  const hasCustomPrice = room.price_per_night != null && room.price_per_night !== "";
   const avgRating = reviews.length
     ? reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / reviews.length
     : 0;
@@ -64,14 +64,19 @@ export default function RoomCard({
           <span className="inline-flex items-center gap-1">
             <MdPeople size={14} /> {capacity != null ? `${capacity} guests` : "—"}
           </span>
-          <span className={`inline-flex items-center gap-1 ${roomPriceAccentClass()}`}>
+          <span className={`inline-flex items-center gap-1 flex-wrap ${roomPriceAccentClass()}`}>
             <MdAttachMoney size={14} />
             <PriceWithDiscount
-              price={room.price_per_night}
+              room={room}
               percent={room.effective_discount_percent ?? effectiveDiscountPercent(room)}
               dark={dark}
               suffix="/night"
             />
+            {hasCustomPrice ? (
+              <Tag color="orange" className="!m-0 !text-[10px]">Custom</Tag>
+            ) : (
+              <Tag color="blue" className="!m-0 !text-[10px]">Standard</Tag>
+            )}
           </span>
         </div>
         <RoomFeatureChips room={room} compact />

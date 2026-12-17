@@ -10,7 +10,7 @@ class ActivityBookingStaffNotification extends RmsDatabaseNotification
 
     public function preferenceCategory(): string
     {
-        return 'system';
+        return 'activity';
     }
 
     public function toDatabase(object $notifiable): array

@@ -1,3 +1,16 @@
+/** Calendar date only (e.g. 11 Nov 2026). */
+export function formatDateOnly(dateStr) {
+  if (!dateStr) return "—";
+  try {
+    const d = new Date(dateStr);
+    return Number.isNaN(d.getTime())
+      ? String(dateStr)
+      : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  } catch {
+    return String(dateStr).slice(0, 10);
+  }
+}
+
 /**
  * Format a datetime string to "YYYY-MM-DD hh:mm:ss AM/PM" in local time
  */

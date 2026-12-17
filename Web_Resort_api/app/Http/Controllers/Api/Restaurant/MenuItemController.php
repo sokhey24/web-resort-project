@@ -9,7 +9,8 @@ use App\Http\Resources\MenuItemResource;
 use App\Models\MenuItem;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use App\Support\CustomerRestaurantScope;
+use App\Support\MediaDisk;
 
 class MenuItemController extends Controller
 {
@@ -18,11 +19,20 @@ class MenuItemController extends Controller
         $query = MenuItem::query()->with('category');
 
         if ($this->isCustomerCatalog($request)) {
-            $query->where('status', 'active')->where('is_available', true);
+            [$branchId, $isStrict] = CustomerRestaurantScope::resolveBranchScope($request);
+
+            CustomerRestaurantScope::constrainOrderableMenuItem($query, $branchId, $isStrict);
+            $query->with(['category.branch:id,name']);
         }
 
         if ($request->filled('food_category_id')) {
             $query->where('food_category_id', (int) $request->input('food_category_id'));
+        }
+
+        if ($this->isCustomerCatalog($request) && $request->filled('per_page')) {
+            $paginator = $query->orderBy('name')->paginate(min(50, max(1, (int) $request->input('per_page', 20))));
+
+            return response()->json(MenuItemResource::collection($paginator)->response()->getData(true));
         }
 
         $items = $query->orderBy('name')->get();
@@ -34,8 +44,30 @@ class MenuItemController extends Controller
     {
         $menuItem->load('category');
 
-        if ($this->isCustomerCatalog($request) && $menuItem->status === 'inactive') {
-            abort(404);
+        if ($this->isCustomerCatalog($request)) {
+            $menuItem->loadCount([
+                'reviews as approved_reviews_count' => fn ($q) => $q->where('status', 'approved'),
+            ]);
+            if ($menuItem->status === 'inactive' || ! $menuItem->is_available) {
+                abort(404);
+            }
+
+            $category = $menuItem->category;
+            if (! $category || $category->status !== 'active') {
+                abort(404);
+            }
+
+            [$branchId, $isStrict] = CustomerRestaurantScope::resolveBranchScope($request);
+            if ($branchId !== null) {
+                $allowed = CustomerRestaurantScope::categoryBelongsToBranch(
+                    $category->branch_id !== null ? (int) $category->branch_id : null,
+                    $branchId,
+                    $isStrict
+                );
+                if (! $allowed) {
+                    abort(404);
+                }
+            }
         }
 
         return response()->json((new MenuItemResource($menuItem))->resolve());
@@ -74,7 +106,7 @@ class MenuItemController extends Controller
         $validated = $request->validated();
 
         if ($request->hasFile('image')) {
-            $validated['image'] = $request->file('image')->store('menu', 'public');
+            $validated['image'] = $request->file('image')->store('menu', MediaDisk::DISK);
         } elseif ($isUpdate && ! $request->exists('image')) {
             unset($validated['image']);
         }
@@ -101,6 +133,6 @@ class MenuItemController extends Controller
             return;
         }
 
-        Storage::disk('public')->delete($path);
+        MediaDisk::delete($path);
     }
 }

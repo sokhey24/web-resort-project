@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Empty, Form, Input, InputNumber, Modal, Select, Spin, message } from "antd";
-import { MdAdd, MdSearch } from "react-icons/md";
-import { request } from "../../util/request";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, Col, Empty, Form, Input, InputNumber, Modal, Row, Select, Spin, Tag, message, Checkbox } from "antd";
+import { MdAdd, MdGridView, MdSearch, MdTableRows } from "react-icons/md";
+import { request, fetchGeneralSettings } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
 import usePermission from "../../util/usePermission";
 import useRole from "../../util/useRole";
@@ -9,12 +10,13 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { RoomFeaturePanel } from "./RoomFeature.jsx";
 import { DiscountPreview } from "./RoomPrice.jsx";
 import RoomCard from "./RoomCard.jsx";
+import RoomList from "./RoomList.jsx";
 import RoomImageUploader from "./RoomImageUploader.jsx";
 import ReviewPagination from "./reviews/ReviewPagination";
 import useCatalogData from "../../hooks/useCatalogData";
-import { useCatalogStore } from "../../store/CatalogStore";
+import { refreshCatalogAfterMutation } from "../../store/CatalogStore";
 import { useBranchStore } from "../../store/useBranchStore";
-import { MAX_DISCOUNT_PERCENT, ROOM_STATUSES, applyFormErrors, asList, clampPercent, filterRoomTypesByBranch, paginationFrom, roomPrimaryBtnClass, roomModalOkClass, roomModalCancelClass, roomSearchClass, roomActionClass } from "./roomHelpers";
+import { MAX_DISCOUNT_PERCENT, ROOM_STATUSES, applyFormErrors, asList, clampPercent, filterRoomTypesByBranch, paginationFrom, roomPrimaryBtnClass, roomModalOkClass, roomModalCancelClass, roomSearchClass, roomActionClass, validateRoomImageFile } from "./roomHelpers";
 
 const EMPTY_FILTERS = {
   status: undefined,
@@ -25,6 +27,7 @@ const EMPTY_FILTERS = {
 
 export default function Room() {
   const dark = useDarkMode();
+  const navigate = useNavigate();
   const { canAny } = usePermission();
   const { isAdmin } = useRole();
   const canCreate = isAdmin || canAny("admin.resorts.create", "resort.rooms.create");
@@ -42,7 +45,8 @@ export default function Room() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [viewing, setViewing] = useState(null);
-  const { resorts, branches, roomTypes } = useCatalogData({ autoFetch: false });
+  const [viewMode, setViewMode] = useState("table");
+  const { resorts, branches, roomTypes } = useCatalogData();
   const globalBranchId = useBranchStore((s) => s.selectedBranchId);
   const primaryResortId = resorts[0]?.id;
   const [formOpen, setFormOpen] = useState(false);
@@ -55,7 +59,15 @@ export default function Room() {
   const [branchRoomTypes, setBranchRoomTypes] = useState(null);
   const [branchTypesLoading, setBranchTypesLoading] = useState(false);
   const [reviewsByRoom, setReviewsByRoom] = useState({});
+  const [roomTypeModalOpen, setRoomTypeModalOpen] = useState(false);
+  const [quickTypeSaving, setQuickTypeSaving] = useState(false);
+  const [imageUploadBusy, setImageUploadBusy] = useState(false);
+  const [uploadFailedCount, setUploadFailedCount] = useState(0);
+  const [priceOverrideEnabled, setPriceOverrideEnabled] = useState(false);
+  const [chargeOverrideEnabled, setChargeOverrideEnabled] = useState(false);
+  const [globalChargeDefaults, setGlobalChargeDefaults] = useState({ tax: 10, service: 10 });
   const [form] = Form.useForm();
+  const [quickTypeForm] = Form.useForm();
   const watchResort = Form.useWatch("resort_id", form);
   const watchBranch = Form.useWatch("branch_id", form);
   const priceWatch = Form.useWatch("price_per_night", form);
@@ -141,11 +153,39 @@ export default function Room() {
     return filterRoomTypesByBranch(source, watchResort, watchBranch);
   }, [formOpen, branchRoomTypes, branchTypesLoading, roomTypes, watchResort, watchBranch]);
 
+  const selectedRoomType = useMemo(() => {
+    const fromBranch = formRoomTypes.find((t) => String(t.id) === String(roomTypeWatch));
+    if (fromBranch) return fromBranch;
+    return roomTypes.find((t) => String(t.id) === String(roomTypeWatch));
+  }, [formRoomTypes, roomTypes, roomTypeWatch]);
+
+  const previewBasePrice = useMemo(() => {
+    if (priceOverrideEnabled && priceWatch != null && priceWatch !== "") {
+      return Number(priceWatch) || 0;
+    }
+    return Number(selectedRoomType?.base_price ?? 0);
+  }, [priceOverrideEnabled, priceWatch, selectedRoomType]);
+
   const filterRoomTypes = useMemo(() => {
     const resortScope = filters.resort_id ?? primaryResortId;
     const branchScope = filters.branch_id ?? globalBranchId;
     return filterRoomTypesByBranch(roomTypes, resortScope, branchScope);
   }, [roomTypes, filters.resort_id, filters.branch_id, globalBranchId, primaryResortId]);
+
+  const refetchBranchRoomTypes = useCallback(() => {
+    if (!watchResort || !watchBranch) return Promise.resolve();
+    setBranchTypesLoading(true);
+    const params = new URLSearchParams({
+      per_page: "200",
+      resort_id: String(watchResort),
+      branch_id: String(watchBranch),
+      assignable_to_branch: "1",
+    });
+    return request(`admin/room-types?${params.toString()}`, "get").then((res) => {
+      setBranchRoomTypes(res?.errors ? [] : asList(res));
+      setBranchTypesLoading(false);
+    });
+  }, [watchResort, watchBranch]);
 
   useEffect(() => {
     if (!formOpen || !watchResort || !watchBranch) {
@@ -171,6 +211,25 @@ export default function Room() {
 
   useEffect(() => {
     if (!formOpen) return;
+    fetchGeneralSettings().then((res) => {
+      if (res?.errors) return;
+      const row = res?.data ?? res;
+      setGlobalChargeDefaults({
+        tax: Number(row.tax_rate ?? 10),
+        service: Number(row.service_charge_rate ?? 10),
+      });
+    });
+  }, [formOpen]);
+
+  const percentToForm = (stored) => {
+    if (stored == null || stored === "") return undefined;
+    const n = Number(stored);
+    if (!Number.isFinite(n)) return undefined;
+    return n <= 1 ? n * 100 : n;
+  };
+
+  useEffect(() => {
+    if (!formOpen) return;
     const currentTypeId = form.getFieldValue("room_type_id");
     if (!currentTypeId) return;
     if (!formRoomTypes.some((t) => String(t.id) === String(currentTypeId))) {
@@ -192,11 +251,18 @@ export default function Room() {
     });
     setFormImages([]);
     setPendingFiles([]);
+    setUploadFailedCount(0);
+    setPriceOverrideEnabled(false);
+    setChargeOverrideEnabled(false);
     setFormOpen(true);
   };
 
   const openEdit = (room) => {
     setEditing(room);
+    const hasCustomPrice = room.price_per_night != null && room.price_per_night !== "";
+    const hasCustomCharges = room.tax_rate != null || room.service_charge_rate != null;
+    setPriceOverrideEnabled(hasCustomPrice);
+    setChargeOverrideEnabled(hasCustomCharges);
     form.setFieldsValue({
       resort_id: room.resort_id,
       branch_id: room.branch_id,
@@ -206,33 +272,140 @@ export default function Room() {
       view: room.view,
       price_per_night: room.price_per_night != null ? Number(room.price_per_night) : undefined,
       discount_percent: room.discount_percent != null ? Number(room.discount_percent) : undefined,
+      tax_rate: percentToForm(room.tax_rate),
+      service_charge_rate: percentToForm(room.service_charge_rate),
       status: room.status,
       notes: room.notes,
     });
     setFormImages(Array.isArray(room.images) ? room.images : []);
     setPendingFiles([]);
+    setUploadFailedCount(0);
     setFormOpen(true);
   };
 
-  const uploadPendingImages = async (roomId) => {
-    for (const item of pendingFiles) {
+  const openQuickRoomType = () => {
+    if (!watchResort || !watchBranch) return;
+    quickTypeForm.resetFields();
+    quickTypeForm.setFieldsValue({
+      resort_id: watchResort,
+      branch_id: watchBranch,
+      status: "active",
+      max_occupancy: 2,
+      bed_count: 1,
+      discount_percent: 0,
+    });
+    setRoomTypeModalOpen(true);
+  };
+
+  const goToRoomTypeManagement = () => {
+    if (!watchResort || !watchBranch) return;
+    const q = new URLSearchParams({
+      create: "1",
+      resort_id: String(watchResort),
+      branch_id: String(watchBranch),
+    });
+    navigate(`/room/types?${q.toString()}`);
+  };
+
+  const saveQuickRoomType = async () => {
+    const values = await quickTypeForm.validateFields();
+    const payload = {
+      ...values,
+      amenities: [],
+      breakfast_included: false,
+      free_cancellation: true,
+    };
+    setQuickTypeSaving(true);
+    const res = await request("admin/room-types", "post", payload);
+    setQuickTypeSaving(false);
+    if (res?.errors) {
+      applyFormErrors(quickTypeForm, res.errors);
+      message.error(res.errors.message ?? "Unable to save room type.");
+      return;
+    }
+    const created = res?.data;
+    message.success("Room type created");
+    setRoomTypeModalOpen(false);
+    await refreshCatalogAfterMutation();
+    await refetchBranchRoomTypes();
+    if (created?.id) {
+      form.setFieldValue("room_type_id", created.id);
+    }
+  };
+
+  const uploadPendingImages = async (roomId, files, existingImages) => {
+    let failed = 0;
+    const stillPending = [];
+    const hasPrimary =
+      existingImages.some((img) => img.is_primary) ||
+      files.some((item) => item.isPrimary);
+    let autoPrimaryNext = !hasPrimary;
+
+    for (let i = 0; i < files.length; i += 1) {
+      const item = files[i];
+      const fileError = validateRoomImageFile(item.file);
+      if (fileError) {
+        message.error(`${item.file.name}: ${fileError}`);
+        failed += 1;
+        stillPending.push(item);
+        continue;
+      }
       const body = new FormData();
       body.append("image", item.file);
       body.append("room_id", String(roomId));
-      if (item.isPrimary) body.append("is_primary", "1");
-      const res = await request("admin/room-images", "post", body);
+      const markPrimary = item.isPrimary || autoPrimaryNext;
+      if (markPrimary) body.append("is_primary", "1");
+
+      let res;
+      try {
+        res = await request("admin/room-images", "post", body);
+      } catch (err) {
+        res = { status: 0, errors: { message: err?.message ?? "Upload failed." } };
+      }
+
       if (res?.errors) {
         message.error(res.errors.message ?? `Unable to upload ${item.file.name}`);
-        return false;
+        failed += 1;
+        stillPending.push(item);
+        // Network loss or an R2 outage will not recover mid-loop: keep the rest queued
+        // (with their primary flags) instead of burning one timeout per file.
+        if (res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504) {
+          for (const rest of files.slice(i + 1)) {
+            failed += 1;
+            stillPending.push(rest);
+          }
+          break;
+        }
+        continue;
       }
+      if (markPrimary) autoPrimaryNext = false;
     }
-    return true;
+    return { failed, stillPending };
+  };
+
+  const refreshEditingImages = async (roomId) => {
+    const detail = await request(`admin/rooms/${roomId}`, "get");
+    if (detail?.data?.images) setFormImages(detail.data.images);
   };
 
   const saveRoom = async () => {
     const values = await form.validateFields();
+    for (const item of pendingFiles) {
+      const fileError = validateRoomImageFile(item.file);
+      if (fileError) {
+        message.error(`${item.file.name}: ${fileError}`);
+        return;
+      }
+    }
+    const payload = {
+      ...values,
+      price_per_night: priceOverrideEnabled ? values.price_per_night : null,
+      tax_rate: chargeOverrideEnabled ? values.tax_rate : null,
+      service_charge_rate: chargeOverrideEnabled ? values.service_charge_rate : null,
+    };
     setSaving(true);
-    const res = await request(editing ? `admin/rooms/${editing.id}` : "admin/rooms", editing ? "put" : "post", values);
+    const wasCreate = !editing;
+    const res = await request(editing ? `admin/rooms/${editing.id}` : "admin/rooms", editing ? "put" : "post", payload);
     if (res?.errors) {
       setSaving(false);
       applyFormErrors(form, res.errors);
@@ -241,12 +414,51 @@ export default function Room() {
     }
     const room = res?.data;
     if (room?.id && pendingFiles.length) {
-      await uploadPendingImages(room.id);
+      let outcome;
+      try {
+        outcome = await uploadPendingImages(room.id, pendingFiles, formImages);
+      } catch {
+        outcome = { failed: pendingFiles.length, stillPending: pendingFiles };
+      }
+      const { failed, stillPending } = outcome;
+      setPendingFiles(stillPending);
+      if (failed > 0) {
+        // The room row exists now. Rebind the modal to it (edit mode, room.id) so Retry
+        // uploads to this room instead of creating a duplicate, and keep the modal open.
+        setEditing(room);
+        setUploadFailedCount(failed);
+        await refreshEditingImages(room.id);
+        setSaving(false);
+        load();
+        return;
+      }
     }
     setSaving(false);
-    message.success(editing ? "Room updated" : "Room created");
+    setUploadFailedCount(0);
+    message.success(wasCreate ? "Room created" : "Room updated");
     setFormOpen(false);
     load();
+  };
+
+  const retryPendingUploads = async () => {
+    if (!editing?.id || pendingFiles.length === 0) return;
+    setImageUploadBusy(true);
+    let outcome;
+    try {
+      outcome = await uploadPendingImages(editing.id, pendingFiles, formImages);
+    } catch {
+      outcome = { failed: pendingFiles.length, stillPending: pendingFiles };
+    }
+    const { failed, stillPending } = outcome;
+    setPendingFiles(stillPending);
+    await refreshEditingImages(editing.id);
+    setImageUploadBusy(false);
+    setUploadFailedCount(failed);
+    load();
+    if (failed === 0) {
+      message.success("All images uploaded");
+      setFormOpen(false);
+    }
   };
 
   const confirmDeleteRoom = async () => {
@@ -278,11 +490,44 @@ export default function Room() {
             <h2 className={`text-[26px] font-bold ${titleCls}`}>Room Management</h2>
             <p className={`text-sm ${subText}`}>{stats.total ?? meta.total} rooms in the current view</p>
           </div>
-          {canCreate && (
-            <Button icon={<MdAdd size={14} />} className={roomPrimaryBtnClass()} onClick={openCreate}>
-              Add Room
-            </Button>
-          )}
+          <div className="flex items-center gap-2">
+            <div
+              role="group"
+              aria-label="Room view mode"
+              className={`inline-flex rounded-lg border overflow-hidden ${dark ? "border-gray-600" : "border-[#D9E2EC]"}`}
+            >
+              {[
+                { key: "table", label: "Table view", icon: <MdTableRows size={18} /> },
+                { key: "grid", label: "Grid view", icon: <MdGridView size={18} /> },
+              ].map((m) => {
+                const active = viewMode === m.key;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    title={m.label}
+                    aria-label={m.label}
+                    aria-pressed={active}
+                    onClick={() => setViewMode(m.key)}
+                    className={`px-3 py-1.5 transition-colors ${
+                      active
+                        ? "bg-brand-accent text-white"
+                        : dark
+                          ? "bg-gray-800 text-gray-300 hover:bg-gray-700"
+                          : "bg-white text-[#486581] hover:bg-[#F5F8FC]"
+                    }`}
+                  >
+                    {m.icon}
+                  </button>
+                );
+              })}
+            </div>
+            {canCreate && (
+              <Button icon={<MdAdd size={14} />} className={roomPrimaryBtnClass()} onClick={openCreate}>
+                Add Room
+              </Button>
+            )}
+          </div>
         </div>
 
         <div className={`rounded-xl border shadow-sm p-4 ${card}`}>
@@ -330,20 +575,35 @@ export default function Room() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {rooms.map((room) => (
-              <RoomCard
-                key={room.id}
-                room={room}
-                reviews={reviewsByRoom[room.id] || []}
+          {viewMode === "table" ? (
+            <div className={`rounded-xl border overflow-hidden ${card}`}>
+              <RoomList
+                rooms={rooms}
+                dark={dark}
+                startIndex={(meta.current - 1) * (meta.perPage || 10)}
                 canEdit={canEdit}
                 canDelete={canDelete}
                 onView={setViewing}
                 onEdit={openEdit}
                 onDelete={setDeleteRoomTarget}
               />
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {rooms.map((room) => (
+                <RoomCard
+                  key={room.id}
+                  room={room}
+                  reviews={reviewsByRoom[room.id] || []}
+                  canEdit={canEdit}
+                  canDelete={canDelete}
+                  onView={setViewing}
+                  onEdit={openEdit}
+                  onDelete={setDeleteRoomTarget}
+                />
+              ))}
+            </div>
+          )}
           <ReviewPagination
             dark={dark}
             page={meta.current}
@@ -366,7 +626,7 @@ export default function Room() {
         onCancel={() => setFormOpen(false)}
         confirmLoading={saving}
         okText={editing ? "Save" : "Create"}
-        destroyOnClose
+        destroyOnHidden
         width={640}
         okButtonProps={{ className: roomModalOkClass() }}
         cancelButtonProps={{ className: roomModalCancelClass(dark) }}
@@ -414,7 +674,24 @@ export default function Room() {
                       ? "Loading room types…"
                       : formRoomTypes.length
                         ? "Select room type"
-                        : "No room types for this branch — add one in Room Type Management"
+                        : "No room types for this branch"
+              }
+              notFoundContent={
+                watchResort && watchBranch && !branchTypesLoading && formRoomTypes.length === 0 ? (
+                  <div className="px-3 py-3 text-center">
+                    <p className={`text-xs mb-2 ${subText}`}>No room types for this branch yet.</p>
+                    {canCreate && (
+                      <div className="flex flex-col gap-1 items-center">
+                        <Button type="link" size="small" className="!text-[#FF6B00]" onMouseDown={(e) => e.preventDefault()} onClick={openQuickRoomType}>
+                          + Create Room Type for this Branch
+                        </Button>
+                        <Button type="link" size="small" onMouseDown={(e) => e.preventDefault()} onClick={goToRoomTypeManagement}>
+                          Open Room Type Management
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : null
               }
               options={formRoomTypes.map((t) => ({ value: t.id, label: t.name }))}
             />
@@ -424,9 +701,35 @@ export default function Room() {
           <Form.Item name="view" label="View (first amenity pill)" tooltip="e.g. Garden view, Ocean view — shown on the guest resort room list.">
             <Input maxLength={100} placeholder="Garden view" />
           </Form.Item>
-          <Form.Item name="price_per_night" label="Price per night" rules={[{ required: true, message: "Enter a price" }]}>
-            <InputNumber min={0} className="w-full" prefix="$" />
-          </Form.Item>
+          {selectedRoomType && (
+            <div className={`mb-3 px-3 py-2 rounded-lg border text-sm ${dark ? "border-gray-600 bg-gray-700/40 text-gray-200" : "border-[#D9E2EC] bg-[#F5F8FC] text-[#486581]"}`}>
+              Standard Rate:{" "}
+              <span className="font-semibold text-[#FF6B00]">
+                ${Number(selectedRoomType.base_price ?? 0).toFixed(2)}/night
+              </span>{" "}
+              (from {selectedRoomType.name})
+            </div>
+          )}
+          <Checkbox
+            checked={priceOverrideEnabled}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setPriceOverrideEnabled(on);
+              if (!on) form.setFieldValue("price_per_night", undefined);
+            }}
+            className={`mb-3 ${dark ? "text-gray-300" : "text-[#486581]"}`}
+          >
+            Override standard rate for this physical room
+          </Checkbox>
+          {priceOverrideEnabled && (
+            <Form.Item
+              name="price_per_night"
+              label="Custom price per night"
+              rules={[{ required: true, message: "Enter a custom nightly rate" }]}
+            >
+              <InputNumber min={0} className="w-full" prefix="$" />
+            </Form.Item>
+          )}
           <Form.Item
             name="discount_percent"
             label="Discount (%)"
@@ -437,11 +740,56 @@ export default function Room() {
           </Form.Item>
           <div className="mb-4">
             <DiscountPreview
-              price={priceWatch ?? 0}
+              price={previewBasePrice}
               percent={discountWatch ?? inheritedTypeDiscount}
               dark={dark}
               label="Discounted price / night"
             />
+          </div>
+          <div className={`mb-3 pt-2 border-t ${dark ? "border-gray-700" : "border-[#D9E2EC]"}`}>
+            <p className={`text-sm font-semibold mb-2 ${titleCls}`}>
+              Tax & Service Charge (ពន្ធ និងសេវាកម្ម)
+            </p>
+            <Checkbox
+              checked={chargeOverrideEnabled}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setChargeOverrideEnabled(on);
+                if (!on) {
+                  form.setFieldValue("tax_rate", undefined);
+                  form.setFieldValue("service_charge_rate", undefined);
+                }
+              }}
+              className={dark ? "text-gray-300" : "text-[#486581]"}
+            >
+              Custom Tax & Service Charge (កំណត់អត្រាផ្ទាល់ខ្លួន)
+            </Checkbox>
+            {!chargeOverrideEnabled ? (
+              <p className={`text-xs mt-2 ${subText}`}>
+                Inheriting Resort Global Default ({globalChargeDefaults.tax}% Tax, {globalChargeDefaults.service}% Service Charge)
+              </p>
+            ) : (
+              <Row gutter={12} className="mt-3">
+                <Col span={12}>
+                  <Form.Item
+                    name="tax_rate"
+                    label="Tax Rate (%)"
+                    rules={[{ required: true, type: "number", min: 0, max: 100, message: "Enter tax rate 0–100." }]}
+                  >
+                    <InputNumber min={0} max={100} step={0.5} className="w-full" placeholder="e.g. 10" suffix="%" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item
+                    name="service_charge_rate"
+                    label="Service Charge (%)"
+                    rules={[{ required: true, type: "number", min: 0, max: 100, message: "Enter service charge 0–100." }]}
+                  >
+                    <InputNumber min={0} max={100} step={0.5} className="w-full" placeholder="e.g. 10" suffix="%" />
+                  </Form.Item>
+                </Col>
+              </Row>
+            )}
           </div>
           <Form.Item name="status" label="Status" rules={[{ required: true }]}>
             <Select options={ROOM_STATUSES.map((s) => ({ value: s, label: s.replace(/_/g, " ") }))} />
@@ -456,24 +804,90 @@ export default function Room() {
           onExistingChange={setFormImages}
           canManage={editing ? canEdit : canCreate}
         />
+        {editing && pendingFiles.length > 0 && uploadFailedCount > 0 && (
+          <Alert
+            className="mt-3"
+            type="warning"
+            showIcon
+            message={`Room saved, but ${pendingFiles.length} image(s) failed to upload. Click Retry to re-upload.`}
+            action={
+              <Button size="small" loading={imageUploadBusy} className={roomActionClass(dark)} onClick={retryPendingUploads}>
+                Retry
+              </Button>
+            }
+          />
+        )}
       </Modal>
 
       <Modal
-        title={<span className={titleCls} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>{viewing ? `Room ${viewing.room_number}` : "Room details"}</span>}
+        title={<span className={titleCls}>Create Room Type for this Branch</span>}
+        open={roomTypeModalOpen}
+        onOk={saveQuickRoomType}
+        onCancel={() => setRoomTypeModalOpen(false)}
+        confirmLoading={quickTypeSaving}
+        okText="Create"
+        destroyOnHidden
+        width={520}
+        okButtonProps={{ className: roomModalOkClass() }}
+        cancelButtonProps={{ className: roomModalCancelClass(dark) }}
+        className={dark ? "[&_.ant-modal-content]:!bg-gray-800 [&_.ant-modal-header]:!bg-gray-800" : ""}
+      >
+        <Form form={quickTypeForm} layout="vertical">
+          <Form.Item name="resort_id" hidden><Input /></Form.Item>
+          <Form.Item name="branch_id" hidden><Input /></Form.Item>
+          <Form.Item
+            name="name"
+            label="Room Type Name"
+            rules={[{ required: true, message: "Enter a room type name" }]}
+          >
+            <Input maxLength={255} />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="base_price" label="Base price" rules={[{ required: true, message: "Enter base price" }]}>
+                <InputNumber min={0} prefix="$" className="w-full" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="max_occupancy" label="Max occupancy" rules={[{ required: true }]}>
+                <InputNumber min={1} max={50} className="w-full" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="bed_count" label="Bed count">
+                <InputNumber min={1} max={20} className="w-full" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="discount_percent" label="Discount (%)">
+                <InputNumber min={0} max={MAX_DISCOUNT_PERCENT} className="w-full" suffix="%" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="status" hidden><Input /></Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={null}
+        closable={false}
         open={Boolean(viewing)}
         onCancel={() => setViewing(null)}
         footer={null}
-        width={420}
-        destroyOnClose
-        className={dark ? "[&_.ant-modal-content]:!bg-gray-800 [&_.ant-modal-header]:!bg-gray-800 [&_.ant-modal-close]:!text-gray-300" : ""}
+        width={880}
+        destroyOnHidden
+        className={dark ? "[&_.ant-modal-content]:!bg-gray-800" : ""}
         styles={{
-          content: { fontFamily: "Inter, Poppins, sans-serif" },
-          header: { fontFamily: "Inter, Poppins, sans-serif" },
+          content: { fontFamily: "Inter, Poppins, sans-serif", borderRadius: "16px" },
+          body: { padding: "20px 24px", maxHeight: "calc(100vh - 8rem)", overflowY: "auto" },
         }}
       >
         {viewing && (
           <RoomFeaturePanel
             room={viewing}
+            reviews={reviewsByRoom[viewing.id] || []}
             onClose={() => setViewing(null)}
             onEdit={(r) => { setViewing(null); openEdit(r); }}
             onDelete={(r) => { setViewing(null); setDeleteRoomTarget(r); }}

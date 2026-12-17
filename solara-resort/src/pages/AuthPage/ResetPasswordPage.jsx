@@ -7,6 +7,7 @@ import { useApp } from '../../context/AppContext.jsx';
 import { resetPasswordWithToken } from '../../services/api/authApi.js';
 import { getApiErrorMessage } from '../../services/api/errors.js';
 import { resolveSafeInternalPath } from '../../util/safeRedirect.js';
+import { AuthPortalLayout } from '../../components/auth/AuthPortalLayout.jsx';
 
 export function ResetPasswordPage() {
   const location = useLocation();
@@ -73,8 +74,8 @@ export function ResetPasswordPage() {
   if (!email || !resetToken) return null;
 
   return (
-    <div className="min-h-screen pt-28 pb-16 flex items-center justify-center px-4 sm:px-6 lg:px-8 bg-bg">
-      <div className="w-full max-w-md bg-surface border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
+    <AuthPortalLayout>
+      <div className="w-full max-w-md bg-surface/95 backdrop-blur-sm border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
         <div className="flex justify-center">
           <div className="w-12 h-12 rounded-xl bg-gold/15 border border-gold/40 flex items-center justify-center text-gold">
             <Lock className="w-6 h-6" />
@@ -145,6 +146,6 @@ export function ResetPasswordPage() {
           </form>
         )}
       </div>
-    </div>
+    </AuthPortalLayout>
   );
 }

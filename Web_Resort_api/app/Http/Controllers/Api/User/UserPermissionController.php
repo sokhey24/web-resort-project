@@ -8,17 +8,21 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserPermission;
+use App\Services\BranchAccessService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class UserPermissionController extends Controller
 {
+    public function __construct(private BranchAccessService $branchAccess) {}
+
     /**
      * GET /api/admin/users/{user}/permissions
      * Returns all permissions with source (role/user/none) and enabled status.
      */
-    public function show(User $user): JsonResponse
+    public function show(Request $request, User $user): JsonResponse
     {
+        $this->branchAccess->assertUserManageable($request->user(), $user);
         $user->load('roles.permissions', 'userPermissions.permission');
 
         $rolePermNames = $user->roles
@@ -78,6 +82,7 @@ class UserPermissionController extends Controller
      */
     public function update(Request $request, User $user): JsonResponse
     {
+        $this->branchAccess->assertUserManageable($request->user(), $user);
         $request->validate([
             'permissions'              => 'required|array',
             'permissions.*.permission_id' => 'required|integer|exists:permissions,id',
@@ -121,7 +126,9 @@ class UserPermissionController extends Controller
             }
         }
 
-        return $this->show($user);
+        $user->revokeAllSessions();
+
+        return $this->show($request, $user->fresh());
     }
 
     /**
@@ -130,11 +137,13 @@ class UserPermissionController extends Controller
      */
     public function updateRole(Request $request, User $user): JsonResponse
     {
+        $this->branchAccess->assertUserManageable($request->user(), $user);
         $request->validate([
             'role' => 'required|string|exists:roles,name',
         ]);
 
         $admin   = $request->user();
+        $admin?->assertCanAssignRole($request->role);
         $oldRole = $user->roles->first()?->name ?? 'none';
         $newRole = Role::where('name', $request->role)->firstOrFail();
 
@@ -152,6 +161,13 @@ class UserPermissionController extends Controller
         }
 
         $user->roles()->sync($newRole->id);
+
+        $roleDemoted = $this->isRoleDemotion($oldRole, $request->role);
+        if ($roleDemoted || $user->status === 'inactive') {
+            $user->revokeAllSessions();
+        } else {
+            $user->bumpTokenVersion();
+        }
 
         ActivityLog::create([
             'user_id'     => $admin->id,
@@ -171,5 +187,26 @@ class UserPermissionController extends Controller
                 'roles' => $user->roles->map(fn($r) => ['id' => $r->id, 'name' => $r->name, 'display_name' => $r->display_name]),
             ],
         ]);
+    }
+
+    /**
+     * @var array<string, int>
+     */
+    private const ROLE_RANK = [
+        'admin' => 100,
+        'super_admin' => 100,
+        'resort_manager' => 80,
+        'restaurant_manager' => 80,
+        'resort_staff' => 50,
+        'restaurant_staff' => 50,
+        'customer' => 10,
+    ];
+
+    private function isRoleDemotion(string $fromRole, string $toRole): bool
+    {
+        $from = self::ROLE_RANK[$fromRole] ?? 40;
+        $to = self::ROLE_RANK[$toRole] ?? 40;
+
+        return $to < $from;
     }
 }

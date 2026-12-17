@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Api\Guest;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\Storage;
+use App\Support\MediaDisk;
 
 class GuestController extends Controller
 {
@@ -17,6 +17,7 @@ class GuestController extends Controller
         $users = User::query()
             ->with([
                 'roles',
+                'latestBooking.branch:id,name,city',
                 'latestBooking.rooms:id,room_number',
             ])
             ->whereHas('roles', fn ($q) => $q->where('name', 'customer'))
@@ -31,7 +32,7 @@ class GuestController extends Controller
     {
         abort_unless($guest->isCustomer(), 404);
 
-        $guest->load(['bookings', 'roles', 'latestBooking.rooms:id,room_number']);
+        $guest->load(['bookings', 'roles', 'latestBooking.branch:id,name,city', 'latestBooking.rooms:id,room_number']);
 
         return response()->json(['data' => $this->formatGuestUser($guest)]);
     }
@@ -40,12 +41,15 @@ class GuestController extends Controller
     {
         $data = $user->toArray();
         $data['profile_image_url'] = $user->profile_image
-            ? Storage::disk('public')->url($user->profile_image)
+            ? MediaDisk::url($user->profile_image)
             : null;
 
         $booking = $user->latestBooking;
         $data['latest_booking_id'] = $booking?->id;
         $data['resort_id'] = $booking?->resort_id;
+        $data['branch_id'] = $booking?->branch_id;
+        $data['branch_name'] = $booking?->branch?->name;
+        $data['branch_city'] = $booking?->branch?->city;
         $data['room_ids'] = $booking
             ? $booking->rooms->pluck('id')->map(fn ($id) => (int) $id)->values()->all()
             : [];

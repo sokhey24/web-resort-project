@@ -4,16 +4,20 @@
  */
 export const CONCIERGE_SITE_ROUTES = [
   { path: '/', labelEn: 'Home', labelKm: 'ទំព័រដើម' },
-  { path: '/branches', labelEn: 'All branches', labelKm: 'គ្រប់សាខា' },
+  { path: '/facilities', labelEn: 'All branches', labelKm: 'គ្រប់សាខា' },
   { path: '/rooms', labelEn: 'Rooms', labelKm: 'បន្ទប់' },
   { path: '/booking', labelEn: 'Book a stay', labelKm: 'កក់ស្នាក់នៅ' },
   { path: '/dining', labelEn: 'Dining', labelKm: 'ភោជនីយដ្ឋាន' },
-  { path: '/dining/menu', labelEn: 'Menu', labelKm: 'ម៉ឺនុយ' },
+  { path: '/dining#menu-section', labelEn: 'Menu', labelKm: 'ម៉ឺនុយ' },
   { path: '/activities', labelEn: 'Activities', labelKm: 'សកម្មភាព' },
   { path: '/services', labelEn: 'Services', labelKm: 'សេវាកម្ម' },
   { path: '/gallery', labelEn: 'Gallery', labelKm: 'វិចិត្រសាល' },
   { path: '/about', labelEn: 'About', labelKm: 'អំពីយើង' },
   { path: '/contact', labelEn: 'Contact', labelKm: 'ទាក់ទង' },
+  { path: '/booking/lookup', labelEn: 'Find my booking', labelKm: 'ស្វែងរកការកក់' },
+  { path: '/terms', labelEn: 'Terms & Conditions', labelKm: 'លក្ខខណ្ឌ' },
+  { path: '/privacy', labelEn: 'Privacy Policy', labelKm: 'គោលការណ៍ភាពឯកជន' },
+  { path: '/cancellation-policy', labelEn: 'Cancellation & Refunds', labelKm: 'ការលុបចោល និង Refund' },
   { path: '/login', labelEn: 'Sign in', labelKm: 'ចូលគណនី' },
   { path: '/account', labelEn: 'My account', labelKm: 'គណនីរបស់ខ្ញុំ' },
 ];
@@ -23,16 +27,15 @@ export const CONCIERGE_SITE_ROUTES = [
  */
 export function buildBranchShortcuts(branches, language = 'en') {
   const all = {
-    to: '/branches',
+    to: '/facilities',
     label: language === 'km' ? 'គ្រប់សាខា' : 'All Branches',
   };
 
   const items = (branches || [])
     .map((branch) => {
-      const to =
-        branch.detailPath ||
-        (branch.slug ? `/branches/${branch.slug}` : branch.id ? `/branches/${branch.id}` : null);
-      if (!to || to === '/branches') return null;
+      const id = branch.branchId ?? branch.id;
+      const to = id != null && id !== '' ? `/facilities/${id}` : null;
+      if (!to) return null;
       const label =
         language === 'km' && branch.name_km ? branch.name_km : branch.name || branch.city;
       return { to, label };

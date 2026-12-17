@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button, Col, Empty, Form, Input, InputNumber, Modal, Row, Select, Spin, message } from "antd";
 import { MdAdd, MdDelete, MdEdit, MdSearch, MdVisibility } from "react-icons/md";
 import { request } from "../../util/request";
@@ -7,6 +8,7 @@ import usePermission from "../../util/usePermission";
 import useRole from "../../util/useRole";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import useCatalogData from "../../hooks/useCatalogData";
+import { refreshCatalogAfterMutation } from "../../store/CatalogStore";
 import { useBranchStore } from "../../store/useBranchStore";
 import { RoomTypeAmenityChips } from "./RoomFeature.jsx";
 import { DiscountPreview, PriceWithDiscount } from "./RoomPrice.jsx";
@@ -35,6 +37,8 @@ function TypeStatusBadge({ status, dark }) {
 
 export default function RoomTypes() {
   const dark = useDarkMode();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkHandled = useRef(false);
   const { canAny } = usePermission();
   const { isAdmin } = useRole();
   const canCreate = isAdmin || canAny("admin.resorts.create", "resort.rooms.create");
@@ -54,7 +58,7 @@ export default function RoomTypes() {
   const [sort, setSort] = useState("name");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const { resorts, branches, facilities, refreshRoomTypes } = useCatalogData({ autoFetch: false });
+  const { resorts, branches, facilities } = useCatalogData({ autoFetch: false });
   const globalBranchId = useBranchStore((s) => s.selectedBranchId);
   const primaryResortId = resorts[0]?.id;
   const [formOpen, setFormOpen] = useState(false);
@@ -121,6 +125,31 @@ export default function RoomTypes() {
     return () => { cancelled = true; };
   }, [load]);
 
+  useEffect(() => {
+    if (deepLinkHandled.current) return;
+    if (searchParams.get("create") !== "1") return;
+    deepLinkHandled.current = true;
+    const resortFromUrl = searchParams.get("resort_id");
+    const branchFromUrl = searchParams.get("branch_id");
+    if (resortFromUrl) setResortId(Number(resortFromUrl) || undefined);
+    if (branchFromUrl) setBranchId(Number(branchFromUrl) || undefined);
+    setEditing(null);
+    form.resetFields();
+    form.setFieldsValue({
+      status: "active",
+      max_occupancy: 2,
+      bed_count: 1,
+      discount_percent: 0,
+      amenities: [],
+      breakfast_included: false,
+      free_cancellation: true,
+      ...(resortFromUrl ? { resort_id: Number(resortFromUrl) } : primaryResortId ? { resort_id: primaryResortId } : {}),
+      ...(branchFromUrl ? { branch_id: Number(branchFromUrl) } : globalBranchId ? { branch_id: globalBranchId } : {}),
+    });
+    setFormOpen(true);
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, form, primaryResortId, globalBranchId]);
+
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
@@ -178,7 +207,7 @@ export default function RoomTypes() {
     message.success(editing ? "Room type updated" : "Room type created");
     setFormOpen(false);
     load();
-    refreshRoomTypes();
+    refreshCatalogAfterMutation();
   };
 
   const runConfirm = async () => {
@@ -187,13 +216,18 @@ export default function RoomTypes() {
     const res = await request(`admin/room-types/${confirm.row.id}`, "delete");
     setConfirmBusy(false);
     if (res?.errors) {
-      message.error(res.errors.message ?? "Unable to delete room type.");
+      const msg =
+        res.status === 409
+          ? res.errors.message ?? "This room type cannot be deleted while rooms are assigned to it."
+          : res.errors.message ?? "Unable to delete room type.";
+      if (res.status === 409) message.warning(msg);
+      else message.error(msg);
       return;
     }
     message.success("Room type deleted");
     setConfirm(null);
     load();
-    refreshRoomTypes();
+    refreshCatalogAfterMutation();
   };
 
   const card = dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]";
@@ -260,7 +294,7 @@ export default function RoomTypes() {
               <thead className={thead}>
                 <tr>
                   {["No.", "Room Type", "Resort", "Branch", "Base Price", "Discount", "Max Occupancy", "Bed Count", "Bed Type", "Size (sqm)", "Status", "Action"].map((h) => (
-                    <th key={h} className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider whitespace-nowrap ${thText} ${h === "No." ? "w-12" : ""} ${h === "Action" ? "text-center" : ""}`}>{h}</th>
+                    <th key={h} className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider whitespace-nowrap ${thText} ${h === "No." ? "w-12" : ""} ${h === "Action" ? "text-center min-w-[240px]" : ""}`}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -284,19 +318,19 @@ export default function RoomTypes() {
                     <td className={`px-4 py-4 text-sm whitespace-nowrap ${cellText}`}>{row.bed_type || "—"}</td>
                     <td className={`px-4 py-4 text-sm whitespace-nowrap ${cellText}`}>{row.size_sqm != null ? row.size_sqm : "—"}</td>
                     <td className="px-4 py-4"><TypeStatusBadge status={row.status} dark={dark} /></td>
-                    <td className="px-4 py-4">
-                      <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                        {/* <Button className={roomActionClass(dark)} onClick={() => setViewing(row)}>
+                    <td className="px-4 py-4 whitespace-nowrap align-middle">
+                      <div className="flex items-center justify-end gap-1.5 flex-nowrap">
+                        <Button className={roomActionClass(dark)} onClick={() => setViewing(row)}>
                           <MdVisibility size={14} /> View
-                        </Button> */}
+                        </Button>
                         {canEdit && (
-                          <Button className={`${roomActionClass(dark)} px-4 py-2`} onClick={() => openEdit(row)}>
-                            <MdEdit size={16} /> Edit
+                          <Button className={roomActionClass(dark)} onClick={() => openEdit(row)}>
+                            <MdEdit size={14} /> Edit
                           </Button>
                         )}
                         {canDelete && (
-                          <Button className={`${roomActionClass(dark)} border-red-500`} onClick={() => setConfirm({ type: "delete", row })}>
-                            <MdDelete size={16} /> Delete
+                          <Button className={roomActionClass(dark)} onClick={() => setConfirm({ type: "delete", row })}>
+                            <MdDelete size={14} /> Delete
                           </Button>
                         )}
                       </div>
@@ -318,7 +352,7 @@ export default function RoomTypes() {
         onOk={saveType}
         onCancel={() => setFormOpen(false)}
         confirmLoading={saving}
-        destroyOnClose
+        destroyOnHidden
         width={920}
         style={{ top: 48 }}
         okText="Save"
@@ -445,18 +479,55 @@ export default function RoomTypes() {
         </Form>
       </Modal>
 
-      <Modal title="Room Type Details" open={Boolean(viewing)} onCancel={() => setViewing(null)} footer={null}>
+      <Modal
+        title={<span className={titleCls}>Room Type Details</span>}
+        open={Boolean(viewing)}
+        onCancel={() => setViewing(null)}
+        footer={null}
+        width={540}
+        destroyOnHidden
+        className={dark ? "[&_.ant-modal-content]:!bg-gray-800 [&_.ant-modal-header]:!bg-gray-800 [&_.ant-modal-close]:!text-gray-300" : ""}
+      >
         {viewing && (
-          <div className="flex flex-col gap-2">
-            <div className="flex justify-between"><h3 className={`text-lg font-bold ${titleCls}`}>{viewing.name}</h3><TypeStatusBadge status={viewing.status} dark={dark} /></div>
-            <p className={`text-sm ${cellText}`}>{viewing.description || "No description provided."}</p>
-            <p className={`text-sm ${cellText}`}>Resort: {viewing.resort?.name || "—"} · Branch: {viewing.branch?.name || "—"}</p>
-            <p className={`text-sm ${cellText}`}>
-              <PriceWithDiscount price={viewing.base_price} percent={viewing.discount_percent} dark={dark} suffix=" / night" />
+          <div className="flex flex-col gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className={`text-xl font-bold m-0 ${titleCls}`}>{viewing.name}</h3>
+              <TypeStatusBadge status={viewing.status} dark={dark} />
+            </div>
+            <p className={`text-sm m-0 ${cellText}`}>{viewing.description || "No description provided."}</p>
+            <p className={`text-xs m-0 ${subText}`}>
+              {[viewing.resort?.name, viewing.branch?.name].filter(Boolean).join(" • ") || "—"}
             </p>
-            <p className={`text-sm ${cellText}`}>Max occupancy: {viewing.max_occupancy ?? "—"} · Beds: {viewing.bed_count ?? "—"} · {viewing.bed_type || "—"} · {viewing.size_sqm != null ? `${viewing.size_sqm} sqm` : "—"}</p>
-            <p className={`text-sm ${cellText}`}>{viewing.rooms_count ?? 0} rooms assigned</p>
-            <RoomTypeAmenityChips type={viewing} facilities={facilities} />
+            <div className={`text-2xl font-extrabold ${titleCls}`}>
+              <PriceWithDiscount price={viewing.base_price} percent={viewing.discount_percent} dark={dark} suffix=" / night" />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                { label: "Max occupancy", value: viewing.max_occupancy != null ? `${viewing.max_occupancy} guests` : "—" },
+                { label: "Beds", value: viewing.bed_count != null ? `${viewing.bed_count}${viewing.bed_type ? ` · ${viewing.bed_type}` : ""}` : (viewing.bed_type || "—") },
+                { label: "Size", value: viewing.size_sqm != null ? `${viewing.size_sqm} sqm` : "—" },
+                { label: "Assigned rooms", value: String(viewing.rooms_count ?? 0) },
+              ].map((s) => (
+                <div key={s.label} className={`rounded-xl border p-3 ${dark ? "bg-gray-700/50 border-gray-600" : "bg-[#F5F8FC] border-[#D9E2EC]"}`}>
+                  <p className={`text-[10px] font-semibold uppercase tracking-wider mb-0.5 m-0 ${subText}`}>{s.label}</p>
+                  <p className={`text-sm font-semibold m-0 ${titleCls}`}>{s.value}</p>
+                </div>
+              ))}
+            </div>
+            <div>
+              <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${subText}`}>Amenities</h4>
+              <RoomTypeAmenityChips type={viewing} facilities={facilities} />
+            </div>
+            {canEdit && (
+              <div className="flex justify-end">
+                <Button
+                  className={roomActionClass(dark)}
+                  onClick={() => { const row = viewing; setViewing(null); openEdit(row); }}
+                >
+                  <MdEdit size={16} /> Edit this Type
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </Modal>

@@ -1,6 +1,6 @@
 import { MdStar, MdStarBorder, MdStarHalf } from "react-icons/md";
 
-export default function ReviewRating({ value, size = 16, showValue = false }) {
+export default function ReviewRating({ value, size = 16, showValue = false, count }) {
   const rating = Number(value);
   const safe = Number.isFinite(rating) ? Math.min(5, Math.max(0, rating)) : 0;
   const stars = [];
@@ -24,6 +24,11 @@ export default function ReviewRating({ value, size = 16, showValue = false }) {
       {showValue && (
         <span className="text-sm font-semibold tabular-nums">
           {Number.isFinite(rating) ? rating.toFixed(1) : "—"}
+        </span>
+      )}
+      {count != null && (
+        <span className="text-xs opacity-70 tabular-nums">
+          ({count} {count === 1 ? "review" : "reviews"})
         </span>
       )}
     </span>

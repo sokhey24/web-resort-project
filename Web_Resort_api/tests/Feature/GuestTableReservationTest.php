@@ -2,16 +2,39 @@
 
 namespace Tests\Feature;
 
-use App\Models\TableReservation;
+use App\Models\Branch;
+use App\Models\Resort;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class GuestTableReservationTest extends TestCase
 {
+    private Branch $branch;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $resort = Resort::create([
+            'name' => 'Test Resort',
+            'slug' => 'test-resort-'.uniqid(),
+            'address' => 'Test address',
+            'city' => 'Phnom Penh',
+            'status' => 'active',
+        ]);
+        $this->branch = Branch::create([
+            'resort_id' => $resort->id,
+            'name' => 'Main',
+            'address' => 'Test address',
+            'status' => 'active',
+            'is_active' => true,
+        ]);
+    }
+
     private function validPayload(array $overrides = []): array
     {
         return array_merge([
+            'branch_id' => $this->branch->id,
             'reservation_date' => now()->addDay()->format('Y-m-d'),
             'reservation_time' => '19:30',
             'guest_count' => 2,
@@ -35,6 +58,7 @@ class GuestTableReservationTest extends TestCase
             'status' => 'pending',
             'user_id' => null,
             'restaurant_table_id' => null,
+            'branch_id' => $this->branch->id,
         ]);
     }
 

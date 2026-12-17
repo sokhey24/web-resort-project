@@ -4,8 +4,9 @@ import { Mail, ShieldCheck, Sparkles } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { useWebsiteContent } from '../../hooks/useWebsiteContent.js';
-import { resolveContactDetails } from '../../util/marketingContent.js';
+import { resolveBrandWordmark, resolveContactDetails } from '../../util/marketingContent.js';
 import { SITE_CONTACT } from '../../constants/siteContact.js';
+import { ROUTES } from '../../config/routes.js';
 
 export const Footer = () => {
   const currentYear = new Date().getFullYear();
@@ -16,6 +17,10 @@ export const Footer = () => {
     () => resolveContactDetails(grouped, { t, language, siteContact: SITE_CONTACT }),
     [grouped, t, language]
   );
+  const brandWordmark = useMemo(
+    () => resolveBrandWordmark(grouped, { t, language }),
+    [grouped, t, language]
+  );
 
   const copyrightLine =
     contact.copyright ||
@@ -24,17 +29,18 @@ export const Footer = () => {
   return (
     <footer className="w-full bg-bg-secondary border-t border-border text-text-secondary pt-16 pb-12 transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-10 lg:gap-8 mb-12">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-10 lg:gap-8 mb-12">
           <div className="lg:col-span-2 space-y-4">
             <BrandLogo
               to="/"
               showWordmark
-              name={t('brand.name', 'SOLARA')}
-              tagline={t('brand.tagline', 'Resort & Spa')}
+              name={brandWordmark.name}
+              tagline={brandWordmark.tagline}
               titleClassName="text-xl font-bold font-serif tracking-[0.2em] text-text"
               taglineClassName="text-[9px] uppercase tracking-[0.25em] text-gold -mt-1 font-sans"
               imgClassName="h-10 w-auto max-w-[52px] object-contain object-left"
-              imageSrc={contact.logoUrl}
+              imageAlt={brandWordmark.displayName}
+              homeAriaLabel={brandWordmark.homeAriaLabel}
             />
             <p className="text-xs text-muted leading-relaxed max-w-sm">
               {t(
@@ -60,28 +66,28 @@ export const Footer = () => {
             </h4>
             <ul className="space-y-2 text-xs">
               <li>
-                <Link to="/branches" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.facilities} className="hover:text-gold transition-colors">
                   {t('branches.pageTitle', 'All Branch Sanctuaries')}
                 </Link>
               </li>
               <li>
-                <Link to="/rooms" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.rooms} className="hover:text-gold transition-colors">
                   {t('rooms.pageTitle', 'Villas & Quarters')}
                 </Link>
               </li>
               <li>
-                <Link to="/branches?destination=Koh+Rong" className="hover:text-gold transition-colors">
-                  Koh Rong Island Branch
+                <Link to="/facilities?destination=Koh+Rong" className="hover:text-gold transition-colors">
+                  {t('footer.branchKohRong')}
                 </Link>
               </li>
               <li>
-                <Link to="/branches?destination=Siem+Reap" className="hover:text-gold transition-colors">
-                  Siem Reap Heritage Branch
+                <Link to="/facilities?destination=Siem+Reap" className="hover:text-gold transition-colors">
+                  {t('footer.branchSiemReap')}
                 </Link>
               </li>
               <li>
-                <Link to="/branches?destination=Kampot" className="hover:text-gold transition-colors">
-                  Kampot Riverside Branch
+                <Link to="/facilities?destination=Kampot" className="hover:text-gold transition-colors">
+                  {t('footer.branchKampot')}
                 </Link>
               </li>
             </ul>
@@ -93,28 +99,56 @@ export const Footer = () => {
             </h4>
             <ul className="space-y-2 text-xs">
               <li>
-                <Link to="/dining" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.dining} className="hover:text-gold transition-colors">
                   {t('nav.dining', 'Fine Dining & Cellars')}
                 </Link>
               </li>
               <li>
-                <Link to="/services" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.services} className="hover:text-gold transition-colors">
                   {t('nav.services', 'Lotus Flower Spa')}
                 </Link>
               </li>
               <li>
-                <Link to="/activities" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.activities} className="hover:text-gold transition-colors">
                   {t('nav.activities', 'Catamaran & Diving')}
                 </Link>
               </li>
               <li>
-                <Link to="/gallery" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.gallery} className="hover:text-gold transition-colors">
                   {t('nav.gallery', 'Photography Gallery')}
                 </Link>
               </li>
               <li>
-                <Link to="/about" className="hover:text-gold transition-colors">
+                <Link to={ROUTES.about} className="hover:text-gold transition-colors">
                   {t('nav.about', 'Our Heritage & Vision')}
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          <div className="space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-text font-serif">
+              {t('footer.legalHeading', 'Legal & Policies')}
+            </h4>
+            <ul className="space-y-2 text-xs">
+              <li>
+                <Link to={ROUTES.privacy} className="hover:text-gold transition-colors">
+                  {t('footer.privacy', 'Privacy Policy')}
+                </Link>
+              </li>
+              <li>
+                <Link to={ROUTES.terms} className="hover:text-gold transition-colors">
+                  {t('footer.terms', 'Terms & Conditions')}
+                </Link>
+              </li>
+              <li>
+                <Link to={ROUTES.cancellationPolicy} className="hover:text-gold transition-colors">
+                  {t('footer.cancellation', 'Cancellation & Refund Policy')}
+                </Link>
+              </li>
+              <li>
+                <Link to={ROUTES.bookingLookup} className="hover:text-gold transition-colors">
+                  {t('footer.lookup', 'Find My Reservation')}
                 </Link>
               </li>
             </ul>
@@ -181,7 +215,7 @@ export const Footer = () => {
                 )}
               </div>
               <Link
-                to="/contact"
+                to={ROUTES.contact}
                 className="inline-flex items-center gap-2 text-gold hover:underline text-xs font-medium pt-1"
               >
                 <Mail className="w-3.5 h-3.5" />
@@ -219,17 +253,9 @@ export const Footer = () => {
 
         <div className="pt-6 border-t border-border/60 flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px] text-muted">
           <p>{copyrightLine}</p>
-          <div className="flex items-center gap-4">
-            <Link to="/about" className="hover:text-gold transition-colors">
-              {t('footer.privacy', 'Privacy Policy')}
-            </Link>
-            <Link to="/about" className="hover:text-gold transition-colors">
-              {t('footer.terms', 'Terms of Hospitality')}
-            </Link>
-            <Link to="/contact" className="hover:text-gold transition-colors">
-              {t('footer.support', 'Guest Support')}
-            </Link>
-          </div>
+          <Link to={ROUTES.contact} className="hover:text-gold transition-colors">
+            {t('footer.support', 'Guest Support')}
+          </Link>
         </div>
       </div>
     </footer>

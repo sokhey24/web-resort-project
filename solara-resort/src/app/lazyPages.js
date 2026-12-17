@@ -1,13 +1,13 @@
-import { lazy } from 'react';
+import { lazyRetry } from '../util/lazyRetry.js';
 
 /** Lazy-load a module that exports a named page component. */
 function lazyNamed(importer, exportName) {
-  return lazy(() => importer().then((m) => ({ default: m[exportName] })));
+  return lazyRetry(() => importer().then((m) => ({ default: m[exportName] })));
 }
 
 export const HomePage = lazyNamed(() => import('../pages/Home/HomePage.jsx'), 'HomePage');
-export const BranchesPage = lazy(() => import('../pages/Branch/BranchesPage.jsx'));
-export const BranchDetailPage = lazy(() => import('../pages/Branch/BranchDetailPage.jsx'));
+export const BranchesPage = lazyRetry(() => import('../pages/Branch/BranchesPage.jsx'));
+export const BranchDetailPage = lazyRetry(() => import('../pages/Branch/BranchDetailPage.jsx'));
 export const RoomsPage = lazyNamed(() => import('../pages/Room/RoomsPage.jsx'), 'RoomsPage');
 export const RoomDetailPage = lazyNamed(() => import('../pages/Room/RoomDetailPage.jsx'), 'RoomDetailPage');
 export const AboutPage = lazyNamed(() => import('../pages/About/AboutPage.jsx'), 'AboutPage');
@@ -25,11 +25,28 @@ export const ForgotPasswordPage = lazyNamed(
   'ForgotPasswordPage'
 );
 export const VerifyOtpPage = lazyNamed(() => import('../pages/AuthPage/VerifyOtpPage.jsx'), 'VerifyOtpPage');
+export const VerifyEmailPage = lazyNamed(
+  () => import('../pages/AuthPage/VerifyEmailPage.jsx'),
+  'VerifyEmailPage'
+);
 export const ResetPasswordPage = lazyNamed(
   () => import('../pages/AuthPage/ResetPasswordPage.jsx'),
   'ResetPasswordPage'
 );
 export const BookingPage = lazyNamed(() => import('../pages/Booking/BookingPage.jsx'), 'BookingPage');
+export const BookingLookupPage = lazyNamed(
+  () => import('../pages/Booking/BookingLookupPage.jsx'),
+  'BookingLookupPage'
+);
+export const TermsPage = lazyNamed(() => import('../pages/Legal/TermsPage.jsx'), 'TermsPage');
+export const PrivacyPolicyPage = lazyNamed(
+  () => import('../pages/Legal/PrivacyPolicyPage.jsx'),
+  'PrivacyPolicyPage'
+);
+export const CancellationPolicyPage = lazyNamed(
+  () => import('../pages/Legal/CancellationPolicyPage.jsx'),
+  'CancellationPolicyPage'
+);
 export const PaymentPage = lazyNamed(() => import('../pages/Payment/PaymentPage.jsx'), 'PaymentPage');
 export const ConfirmationPage = lazyNamed(
   () => import('../pages/ConfirmationPage/ConfirmationPage.jsx'),

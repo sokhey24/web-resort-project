@@ -7,7 +7,7 @@ use App\Models\Resort;
 use App\Services\ResortService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use App\Support\MediaDisk;
 
 /**
  * Single brand settings controller (Solara Resort Corporate Identity & Master Settings).
@@ -73,7 +73,7 @@ class ResortProfileController extends Controller
             $data['logo'] = $request->file('logo');
         }
         if ($request->hasFile('favicon')) {
-            $path = $request->file('favicon')->store('resorts/favicons', 'public');
+            $path = $request->file('favicon')->store('resorts/favicons', MediaDisk::DISK);
             $data['favicon'] = $path;
         }
         if ($request->hasFile('cover_image')) {
@@ -100,10 +100,23 @@ class ResortProfileController extends Controller
         $data['brand_name'] = $resort->brand_name;
         $data['central_phone'] = $resort->central_phone;
         $data['central_email'] = $resort->central_email;
-        $data['logo_url'] = $resort->logo ? Storage::disk('public')->url($resort->logo) : null;
-        $data['favicon_url'] = $resort->favicon ? Storage::disk('public')->url($resort->favicon) : null;
+        $data['logo_url'] = $resort->logo ? MediaDisk::url($resort->logo) : null;
+        $data['favicon_url'] = $resort->favicon ? MediaDisk::url($resort->favicon) : null;
         $data['cover_image_url'] = $resort->cover_image
-            ? Storage::disk('public')->url($resort->cover_image)
+            ? MediaDisk::url($resort->cover_image)
+            : null;
+
+        $pricing = $this->service->catalogMetricsFor($resort);
+        $priceFrom = ($pricing['price_from'] ?? 0) > 0 ? (float) $pricing['price_from'] : null;
+        $discountPercent = (float) ($pricing['price_from_discount_percent'] ?? 0);
+
+        $data['price_from'] = $priceFrom;
+        $data['price_from_original'] = ($pricing['price_from_original'] ?? 0) > 0
+            ? (float) $pricing['price_from_original']
+            : null;
+        $data['price_from_discount_percent'] = $discountPercent;
+        $data['price_formatted'] = $priceFrom !== null
+            ? 'USD '.number_format($priceFrom, 2)
             : null;
 
         return $data;

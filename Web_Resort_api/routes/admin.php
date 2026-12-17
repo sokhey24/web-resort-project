@@ -14,7 +14,9 @@ use App\Http\Controllers\Api\Resort\GalleryController;
 use App\Http\Controllers\Api\Room\RoomTypeController;
 use App\Http\Controllers\Api\Room\RoomController;
 use App\Http\Controllers\Api\Room\RoomImageController;
+use App\Http\Controllers\Api\Room\RoomStatusController;
 use App\Http\Controllers\Api\Booking\BookingController;
+use App\Http\Controllers\Api\Booking\BookingQuoteController;
 use App\Http\Controllers\Api\Booking\BookingRoomController;
 use App\Http\Controllers\Api\Booking\BookingStatusController;
 use App\Http\Controllers\Api\Booking\GuestFolioController;
@@ -30,6 +32,7 @@ use App\Http\Controllers\Api\Restaurant\TableReservationController;
 use App\Http\Controllers\Api\Restaurant\FoodOrderController;
 use App\Http\Controllers\Api\Restaurant\RestaurantBillController;
 use App\Http\Controllers\Api\Guest\GuestController;
+use App\Http\Controllers\Api\Review\MenuItemReviewController;
 use App\Http\Controllers\Api\Review\ReviewController;
 use App\Http\Controllers\Api\Staff\ResortStaffController;
 use App\Http\Controllers\Api\Staff\RestaurantStaffController;
@@ -40,9 +43,14 @@ use App\Http\Controllers\Api\Admin\ReportController;
 use App\Http\Controllers\Api\Admin\ActivityBookingAdminController;
 use App\Http\Controllers\Api\Admin\ServiceInquiryAdminController;
 use App\Http\Controllers\Api\Admin\ContactInquiryAdminController;
+use App\Http\Controllers\Api\Admin\CouponController;
+use App\Http\Controllers\Api\Admin\SettingController;
+use App\Http\Controllers\Api\Admin\LegalDocumentController;
+use App\Http\Controllers\Api\Admin\Setting\DashboardTranslationController;
+use App\Http\Controllers\Api\Admin\ActivityLogController;
 use App\Http\Controllers\Api\Notification\UserNotificationController;
 
-Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
+Route::middleware(['auth:sanctum', 'token.version'])->prefix('admin')->group(function () {
 
     // Dashboard — admin role or admin.dashboard.view only
     Route::get('/dashboard', [DashboardController::class, 'index'])
@@ -51,6 +59,13 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
     Route::get('notifications', [UserNotificationController::class, 'index']);
     Route::patch('notifications/{notification}/read', [UserNotificationController::class, 'markRead']);
     Route::post('notifications/read-all', [UserNotificationController::class, 'markAllRead']);
+    Route::delete('notifications', [UserNotificationController::class, 'clearAll'])
+        ->name('admin.notifications.clear_all');
+
+    Route::get('activity-logs', [ActivityLogController::class, 'index'])
+        ->middleware('permission:admin.activity_logs.view,admin.activity_logs,resort.guests.activity_log.view');
+    Route::get('activity-logs/export', [ActivityLogController::class, 'export'])
+        ->middleware('permission:admin.activity_logs.view,admin.activity_logs');
 
     // Reports — admin.reports.view
     Route::prefix('reports')->middleware('reports.access')->group(function () {
@@ -60,18 +75,21 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
         Route::get('/rooms', [ReportController::class, 'rooms']);
         Route::get('/guests', [ReportController::class, 'guests']);
         Route::get('/daily', [ReportController::class, 'daily']);
-        Route::get('/export', [ReportController::class, 'exportCsv']);
+        Route::get('/export', [ReportController::class, 'export'])->middleware('throttle:10,1');
         Route::get('/night-audits', [\App\Http\Controllers\Api\Admin\NightAuditController::class, 'index']);
         Route::post('/night-audits/run', [\App\Http\Controllers\Api\Admin\NightAuditController::class, 'run'])
             ->middleware('permission:admin.reports.view');
     });
 
     // Users — admin.users.*
+    Route::get('users/lookup',     [UserController::class, 'lookup'])->middleware('permission:admin.users.view,admin.activity_logs.view,admin.activity_logs');
     Route::get('users',           [UserController::class, 'index'])  ->middleware('permission:admin.users.view');
     Route::post('users',          [UserController::class, 'store'])  ->middleware('permission:admin.users.create');
     Route::get('users/{user}',    [UserController::class, 'show'])   ->middleware('permission:admin.users.view');
     Route::put('users/{user}',    [UserController::class, 'update']) ->middleware('permission:admin.users.update');
     Route::patch('users/{user}',  [UserController::class, 'update']) ->middleware('permission:admin.users.update');
+    Route::post('users/{user}/reset-password', [UserController::class, 'resetPassword'])
+        ->middleware('permission:admin.users.update');
     Route::delete('users/{user}', [UserController::class, 'destroy'])->middleware('permission:admin.users.delete');
 
     // Roles — admin.roles.*
@@ -129,6 +147,8 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
 
     // Branches, Facilities, Gallery — admin.resorts.*
     Route::get('branches',           [BranchController::class,   'index'])  ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.rooms.view,resort.branches.view');
+    Route::post('branches/resolve-geo-url', [BranchController::class, 'resolveGeoUrl'])
+        ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.branches.view,admin.resorts.update,resort.branches.manage');
     Route::post('branches',          [BranchController::class,   'store'])  ->middleware('permission:admin.resorts.create');
     Route::get('branches/{branch}/rooms', [BranchController::class, 'rooms'])
         ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.rooms.view,resort.branches.view');
@@ -144,9 +164,9 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
     Route::patch('facilities/{facility}', [FacilityController::class, 'update']) ->middleware('permission:admin.resorts.update,resort.facilities.manage');
     Route::delete('facilities/{facility}',[FacilityController::class, 'destroy'])->middleware('permission:admin.resorts.delete,resort.facilities.manage');
 
-    Route::get('gallery',            [GalleryController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.facilities.view');
-    Route::post('gallery',           [GalleryController::class, 'store'])  ->middleware('permission:admin.resorts.create,resort.facilities.manage');
-    Route::delete('gallery/{gallery}',[GalleryController::class,'destroy'])->middleware('permission:admin.resorts.delete,resort.facilities.manage');
+    Route::get('gallery',            [GalleryController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.gallery.view');
+    Route::post('gallery',           [GalleryController::class, 'store'])  ->middleware('permission:admin.resorts.create,admin.resorts.update,resort.gallery.manage');
+    Route::delete('gallery/{gallery}',[GalleryController::class,'destroy'])->middleware('permission:admin.resorts.delete,admin.resorts.update,resort.gallery.manage');
 
     // Rooms — admin.resorts.*
     Route::get('room-types',               [RoomTypeController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.rooms.view');
@@ -157,6 +177,10 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
     Route::delete('room-types/{room_type}',[RoomTypeController::class, 'destroy'])->middleware('permission:admin.resorts.delete,resort.rooms.delete');
 
     Route::get('rooms',          [RoomController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.rooms.view');
+    Route::put('rooms/bulk-status', [RoomStatusController::class, 'bulkStatus'])
+        ->middleware('permission:admin.resorts.update,resort.rooms.update');
+    Route::post('rooms/bulk-delete', [RoomStatusController::class, 'bulkDestroy'])
+        ->middleware('permission:admin.resorts.delete,resort.rooms.delete');
     Route::post('rooms',         [RoomController::class, 'store'])  ->middleware('permission:admin.resorts.create,resort.rooms.create');
     Route::get('rooms/{room}',   [RoomController::class, 'show'])   ->middleware('permission:admin.resorts.view,resort.rooms.view');
     Route::put('rooms/{room}',   [RoomController::class, 'update']) ->middleware('permission:admin.resorts.update,resort.rooms.update');
@@ -172,14 +196,18 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
 
     // Bookings — admin.resorts.* or resort.bookings.* / check-in / check-out
     Route::get('bookings',           [BookingController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.bookings.view,resort.checkin.manage,resort.checkout.manage');
+    Route::post('bookings/quote',    [BookingController::class, 'quote'])  ->middleware('permission:admin.resorts.view,resort.bookings.view,resort.bookings.create');
     Route::post('bookings',          [BookingController::class, 'store'])  ->middleware('permission:admin.resorts.create,resort.bookings.create');
+    Route::post('booking/quote',     [BookingQuoteController::class, 'store'])
+        ->middleware('permission:admin.resorts.view,resort.bookings.view,resort.bookings.create');
     Route::get('bookings/{booking}', [BookingController::class, 'show'])   ->middleware('permission:admin.resorts.view,resort.bookings.view,resort.checkin.manage,resort.checkout.manage');
     Route::put('bookings/{booking}', [BookingController::class, 'update']) ->middleware('permission:admin.resorts.update,resort.bookings.update,resort.checkin.manage,resort.checkout.manage');
     Route::patch('bookings/{booking}',[BookingController::class,'update']) ->middleware('permission:admin.resorts.update,resort.bookings.update,resort.checkin.manage,resort.checkout.manage');
-    Route::delete('bookings/{booking}',[BookingController::class,'destroy'])->middleware('permission:admin.resorts.delete,resort.bookings.delete');
+    Route::delete('bookings/{booking}',[BookingController::class,'destroy'])->middleware('permission:admin.resorts.delete,resort.bookings.delete,bookings.delete');
 
     Route::get('booking-rooms',                [BookingRoomController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.bookings.view');
     Route::post('booking-rooms',               [BookingRoomController::class, 'store'])  ->middleware('permission:admin.resorts.create,resort.bookings.create');
+    Route::post('booking-rooms/remove',        [BookingRoomController::class, 'removeMany'])->middleware('permission:admin.resorts.update,resort.bookings.update');
     Route::get('booking-rooms/{booking_room}', [BookingRoomController::class, 'show'])   ->middleware('permission:admin.resorts.view,resort.bookings.view');
     Route::put('booking-rooms/{booking_room}', [BookingRoomController::class, 'update']) ->middleware('permission:admin.resorts.update,resort.bookings.update');
     Route::delete('booking-rooms/{booking_room}',[BookingRoomController::class,'destroy'])->middleware('permission:admin.resorts.delete,resort.bookings.delete');
@@ -200,30 +228,31 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
 
     // Payments — admin.reports.* + payments.*
     Route::get('payments',           [PaymentController::class, 'index'])  ->middleware('permission:payments.view,admin.reports.view,resort.payments.view,restaurant.billing.view');
-    Route::post('payments',          [PaymentController::class, 'store'])  ->middleware('permission:payments.view,admin.reports.view,resort.payments.create');
+    Route::post('payments',          [PaymentController::class, 'store'])  ->middleware('permission:payments.create');
     Route::get('payments/{payment}', [PaymentController::class, 'show'])   ->middleware('permission:payments.view,admin.reports.view,resort.payments.view,restaurant.billing.view');
-    Route::put('payments/{payment}', [PaymentController::class, 'update']) ->middleware('permission:admin.reports.view');
-    Route::delete('payments/{payment}',[PaymentController::class,'destroy'])->middleware('permission:admin.reports.view');
+    Route::put('payments/{payment}', [PaymentController::class, 'update']) ->middleware('permission:payments.update');
+    Route::delete('payments/{payment}',[PaymentController::class,'destroy'])->middleware('permission:payments.delete');
 
     // Payment receipt & workflow actions
     Route::get('payments/{payment}/receipt',      [PaymentController::class, 'receipt'])     ->middleware('permission:payments.view,admin.reports.view,resort.payments.view,restaurant.billing.view');
     Route::get('payments/{payment}/receipt/pdf',  [PaymentController::class, 'receiptPdf'])  ->middleware('permission:payments.pdf');
     Route::post('payments/{payment}/print',       [PaymentController::class, 'printReceipt'])->middleware('permission:payments.print');
     Route::post('payments/{payment}/refund',      [PaymentController::class, 'refund'])      ->middleware('permission:payments.refund');
+    Route::put('payments/{payment}/reconcile',     [PaymentController::class, 'reconcile'])   ->middleware('permission:payments.reconcile');
 
     Route::post('bookings/{booking}/khqr', [KhqrPaymentController::class, 'store'])
-        ->middleware('permission:payments.view,admin.reports.view,resort.payments.create');
+        ->middleware('permission:payments.create');
     Route::post('khqr/verify', [KhqrPaymentController::class, 'verifyByMd5'])
-        ->middleware('permission:payments.view,admin.reports.view,resort.payments.create');
+        ->middleware('permission:payments.create');
     Route::post('payments/{payment}/khqr/verify', [KhqrPaymentController::class, 'verify'])
-        ->middleware('permission:payments.view,admin.reports.view,resort.payments.create');
+        ->middleware('permission:payments.create');
 
     Route::get('invoices',           [InvoiceController::class, 'index'])  ->middleware('permission:admin.reports.view,resort.invoices.view,resort.payments.view,payments.view');
-    Route::post('invoices',          [InvoiceController::class, 'store'])  ->middleware('permission:admin.reports.view,resort.invoices.view,resort.payments.create');
+    Route::post('invoices',          [InvoiceController::class, 'store'])  ->middleware('permission:payments.create');
     Route::get('invoices/{invoice}', [InvoiceController::class, 'show'])   ->middleware('permission:admin.reports.view,resort.invoices.view,resort.payments.view,payments.view');
     Route::get('invoices/{invoice}/pdf', [InvoiceController::class, 'downloadPdf'])->middleware('permission:payments.pdf,resort.invoices.view');
-    Route::put('invoices/{invoice}', [InvoiceController::class, 'update']) ->middleware('permission:admin.reports.view,resort.invoices.view');
-    Route::delete('invoices/{invoice}',[InvoiceController::class,'destroy'])->middleware('permission:admin.reports.view');
+    Route::put('invoices/{invoice}', [InvoiceController::class, 'update']) ->middleware('permission:payments.update');
+    Route::delete('invoices/{invoice}',[InvoiceController::class,'destroy'])->middleware('permission:invoices.delete');
 
     Route::get('transactions',                [TransactionController::class, 'index'])  ->middleware('permission:admin.reports.view');
     Route::post('transactions',               [TransactionController::class, 'store'])  ->middleware('permission:admin.reports.view');
@@ -231,69 +260,106 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
     Route::put('transactions/{transaction}',  [TransactionController::class, 'update']) ->middleware('permission:admin.reports.view');
     Route::delete('transactions/{transaction}',[TransactionController::class,'destroy'])->middleware('permission:admin.reports.view');
 
-    // Restaurants — admin.restaurand.*
-    Route::get('restaurants',                [RestaurantController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.dashboard.view,restaurant.menu.view,restaurant.tables.view');
-    Route::post('restaurants',               [RestaurantController::class, 'store'])  ->middleware('permission:admin.restaurand.create');
-    Route::get('restaurants/{restaurant}',   [RestaurantController::class, 'show'])   ->middleware('permission:admin.restaurand.view,restaurant.dashboard.view');
-    Route::put('restaurants/{restaurant}',   [RestaurantController::class, 'update']) ->middleware('permission:admin.restaurand.update');
-    Route::patch('restaurants/{restaurant}', [RestaurantController::class, 'update']) ->middleware('permission:admin.restaurand.update');
-    Route::delete('restaurants/{restaurant}',[RestaurantController::class, 'destroy'])->middleware('permission:admin.restaurand.delete');
+    // Restaurants — admin.restaurant.*
+    Route::get('restaurants',                [RestaurantController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.dashboard.view,restaurant.menu.view,restaurant.tables.view');
+    Route::post('restaurants',               [RestaurantController::class, 'store'])  ->middleware('permission:admin.restaurant.create');
+    Route::get('restaurants/{restaurant}',   [RestaurantController::class, 'show'])   ->middleware('permission:admin.restaurant.view,restaurant.dashboard.view');
+    Route::put('restaurants/{restaurant}',   [RestaurantController::class, 'update']) ->middleware('permission:admin.restaurant.update');
+    Route::patch('restaurants/{restaurant}', [RestaurantController::class, 'update']) ->middleware('permission:admin.restaurant.update');
+    Route::delete('restaurants/{restaurant}',[RestaurantController::class, 'destroy'])->middleware('permission:admin.restaurant.delete');
 
-    // Restaurant sub-resources — admin.restaurand.* or restaurant manager domain perms
-    Route::get('food-categories',                   [FoodCategoryController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.categories.view,restaurant.menu.view');
-    Route::post('food-categories',                  [FoodCategoryController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.categories.manage');
-    Route::get('food-categories/{food_category}',   [FoodCategoryController::class, 'show'])   ->middleware('permission:admin.restaurand.view,restaurant.categories.view,restaurant.menu.view');
-    Route::put('food-categories/{food_category}',   [FoodCategoryController::class, 'update']) ->middleware('permission:admin.restaurand.update,restaurant.categories.manage');
-    Route::patch('food-categories/{food_category}', [FoodCategoryController::class, 'update']) ->middleware('permission:admin.restaurand.update,restaurant.categories.manage');
-    Route::delete('food-categories/{food_category}',[FoodCategoryController::class, 'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.categories.manage');
+    // Restaurant sub-resources — admin.restaurant.* or restaurant manager domain perms
+    Route::get('food-categories',                   [FoodCategoryController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.categories.view,restaurant.menu.view');
+    Route::post('food-categories',                  [FoodCategoryController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.categories.manage');
+    Route::get('food-categories/{food_category}',   [FoodCategoryController::class, 'show'])   ->middleware('permission:admin.restaurant.view,restaurant.categories.view,restaurant.menu.view');
+    Route::put('food-categories/{food_category}',   [FoodCategoryController::class, 'update']) ->middleware('permission:admin.restaurant.update,restaurant.categories.manage');
+    Route::patch('food-categories/{food_category}', [FoodCategoryController::class, 'update']) ->middleware('permission:admin.restaurant.update,restaurant.categories.manage');
+    Route::delete('food-categories/{food_category}',[FoodCategoryController::class, 'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.categories.manage');
 
-    Route::get('menu-items',               [MenuItemController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.menu.view');
-    Route::post('menu-items',              [MenuItemController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.menu.manage');
-    Route::get('menu-items/{menu_item}',   [MenuItemController::class, 'show'])   ->middleware('permission:admin.restaurand.view,restaurant.menu.view');
-    Route::put('menu-items/{menu_item}',   [MenuItemController::class, 'update']) ->middleware('permission:admin.restaurand.update,restaurant.menu.manage');
-    Route::patch('menu-items/{menu_item}', [MenuItemController::class, 'update']) ->middleware('permission:admin.restaurand.update,restaurant.menu.manage');
-    Route::delete('menu-items/{menu_item}',[MenuItemController::class, 'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.menu.manage');
+    Route::get('menu-items',               [MenuItemController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.menu.view');
+    Route::post('menu-items',              [MenuItemController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.menu.manage');
+    Route::get('menu-items/{menu_item}',   [MenuItemController::class, 'show'])   ->middleware('permission:admin.restaurant.view,restaurant.menu.view');
+    Route::put('menu-items/{menu_item}',   [MenuItemController::class, 'update']) ->middleware('permission:admin.restaurant.update,restaurant.menu.manage');
+    Route::patch('menu-items/{menu_item}', [MenuItemController::class, 'update']) ->middleware('permission:admin.restaurant.update,restaurant.menu.manage');
+    Route::delete('menu-items/{menu_item}',[MenuItemController::class, 'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.menu.manage');
 
-    Route::get('restaurant-tables',                  [RestaurantTableController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.tables.view');
-    Route::post('restaurant-tables',                 [RestaurantTableController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.tables.manage');
-    Route::get('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'show'])   ->middleware('permission:admin.restaurand.view,restaurant.tables.view');
-    Route::put('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'update']) ->middleware('permission:admin.restaurand.update,restaurant.tables.manage');
-    Route::patch('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'update'])->middleware('permission:admin.restaurand.update,restaurant.tables.manage');
-    Route::delete('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.tables.manage');
+    Route::get('restaurant-tables',                  [RestaurantTableController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.tables.view');
+    Route::post('restaurant-tables',                 [RestaurantTableController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.tables.manage');
+    Route::get('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'show'])   ->middleware('permission:admin.restaurant.view,restaurant.tables.view');
+    Route::put('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'update']) ->middleware('permission:admin.restaurant.update,restaurant.tables.manage');
+    Route::patch('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'update'])->middleware('permission:admin.restaurant.update,restaurant.tables.manage');
+    Route::delete('restaurant-tables/{restaurant_table}',[RestaurantTableController::class,'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.tables.manage');
 
-    Route::get('table-reservations',                    [TableReservationController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.reservations.view');
-    Route::post('table-reservations',                   [TableReservationController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.reservations.manage');
-    Route::get('table-reservations/{table_reservation}', [TableReservationController::class,'show'])   ->middleware('permission:admin.restaurand.view,restaurant.reservations.view');
-    Route::put('table-reservations/{table_reservation}', [TableReservationController::class,'update']) ->middleware('permission:admin.restaurand.update,restaurant.reservations.manage');
-    Route::patch('table-reservations/{table_reservation}',[TableReservationController::class,'update'])->middleware('permission:admin.restaurand.update,restaurant.reservations.manage');
-    Route::delete('table-reservations/{table_reservation}',[TableReservationController::class,'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.reservations.manage');
+    Route::get('table-reservations',                    [TableReservationController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.reservations.view');
+    Route::post('table-reservations',                   [TableReservationController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.reservations.manage');
+    Route::get('table-reservations/{table_reservation}', [TableReservationController::class,'show'])   ->middleware('permission:admin.restaurant.view,restaurant.reservations.view');
+    Route::put('table-reservations/{table_reservation}', [TableReservationController::class,'update']) ->middleware('permission:admin.restaurant.update,restaurant.reservations.manage');
+    Route::patch('table-reservations/{table_reservation}',[TableReservationController::class,'update'])->middleware('permission:admin.restaurant.update,restaurant.reservations.manage');
+    Route::delete('table-reservations/{table_reservation}',[TableReservationController::class,'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.reservations.manage');
 
-    Route::get('food-orders',              [FoodOrderController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.orders.view');
-    Route::post('food-orders',             [FoodOrderController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.orders.create');
-    Route::get('food-orders/{food_order}', [FoodOrderController::class, 'show'])   ->middleware('permission:admin.restaurand.view,restaurant.orders.view');
-    Route::put('food-orders/{food_order}', [FoodOrderController::class, 'update']) ->middleware('permission:admin.restaurand.update,restaurant.orders.update');
-    Route::patch('food-orders/{food_order}',[FoodOrderController::class,'update']) ->middleware('permission:admin.restaurand.update,restaurant.orders.update');
-    Route::delete('food-orders/{food_order}',[FoodOrderController::class,'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.orders.delete');
+    Route::get('food-orders',              [FoodOrderController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.orders.view');
+    Route::post('food-orders',             [FoodOrderController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.orders.create');
+    Route::get('food-orders/{food_order}', [FoodOrderController::class, 'show'])   ->middleware('permission:admin.restaurant.view,restaurant.orders.view');
+    Route::put('food-orders/{food_order}', [FoodOrderController::class, 'update']) ->middleware('permission:admin.restaurant.update,restaurant.orders.update');
+    Route::patch('food-orders/{food_order}',[FoodOrderController::class,'update']) ->middleware('permission:admin.restaurant.update,restaurant.orders.update');
+    Route::delete('food-orders/{food_order}',[FoodOrderController::class,'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.orders.delete');
 
-    Route::get('restaurant-bills',                  [RestaurantBillController::class, 'index'])  ->middleware('permission:admin.restaurand.view,restaurant.billing.view');
-    Route::post('restaurant-bills',                 [RestaurantBillController::class, 'store'])  ->middleware('permission:admin.restaurand.create,restaurant.billing.manage');
-    Route::get('restaurant-bills/{restaurant_bill}', [RestaurantBillController::class,'show'])   ->middleware('permission:admin.restaurand.view,restaurant.billing.view');
-    Route::put('restaurant-bills/{restaurant_bill}', [RestaurantBillController::class,'update']) ->middleware('permission:admin.restaurand.update,restaurant.billing.manage');
-    Route::patch('restaurant-bills/{restaurant_bill}',[RestaurantBillController::class,'update'])->middleware('permission:admin.restaurand.update,restaurant.billing.manage');
-    Route::delete('restaurant-bills/{restaurant_bill}',[RestaurantBillController::class,'destroy'])->middleware('permission:admin.restaurand.delete,restaurant.billing.manage');
+    Route::get('restaurant-bills',                  [RestaurantBillController::class, 'index'])  ->middleware('permission:admin.restaurant.view,restaurant.billing.view');
+    Route::post('restaurant-bills',                 [RestaurantBillController::class, 'store'])  ->middleware('permission:admin.restaurant.create,restaurant.billing.manage');
+    Route::get('restaurant-bills/{restaurant_bill}', [RestaurantBillController::class,'show'])   ->middleware('permission:admin.restaurant.view,restaurant.billing.view');
+    Route::put('restaurant-bills/{restaurant_bill}', [RestaurantBillController::class,'update']) ->middleware('permission:admin.restaurant.update,restaurant.billing.manage');
+    Route::patch('restaurant-bills/{restaurant_bill}',[RestaurantBillController::class,'update'])->middleware('permission:admin.restaurant.update,restaurant.billing.manage');
+    Route::delete('restaurant-bills/{restaurant_bill}',[RestaurantBillController::class,'destroy'])->middleware('permission:admin.restaurant.delete,restaurant.billing.manage');
 
     // Website Content CMS
     Route::get('website-content',                              [WebsiteContentController::class, 'index'])      ->middleware('permission:admin.resorts.view');
     Route::post('website-content',                             [WebsiteContentController::class, 'upsert'])     ->middleware('permission:admin.resorts.update');
     Route::delete('website-content/{websiteContent}/image',    [WebsiteContentController::class, 'deleteImage'])->middleware('permission:admin.resorts.update');
 
-    // Guests & Reviews
-    Route::get('guests',          [GuestController::class, 'index'])  ->middleware('permission:admin.users.view,resort.guests.view,resort.bookings.view,resort.bookings.create');
-    Route::post('guests',         [GuestController::class, 'store'])  ->middleware('permission:admin.users.create,resort.guests.create');
-    Route::get('guests/{guest}',  [GuestController::class, 'show'])   ->middleware('permission:admin.users.view,resort.guests.view');
-    Route::put('guests/{guest}',  [GuestController::class, 'update']) ->middleware('permission:admin.users.update,resort.guests.update');
-    Route::patch('guests/{guest}',[GuestController::class, 'update']) ->middleware('permission:admin.users.update,resort.guests.update');
-    Route::delete('guests/{guest}',[GuestController::class,'destroy'])->middleware('permission:admin.users.delete');
+    Route::get('coupons', [CouponController::class, 'index'])->middleware('permission:admin.resorts.view,resort.dashboard.view');
+    Route::post('coupons', [CouponController::class, 'store'])->middleware('permission:admin.resorts.update,resort.dashboard.view');
+    Route::put('coupons/{coupon}', [CouponController::class, 'update'])->middleware('permission:admin.resorts.update,resort.dashboard.view');
+    Route::patch('coupons/{coupon}', [CouponController::class, 'update'])->middleware('permission:admin.resorts.update,resort.dashboard.view');
+    Route::delete('coupons/{coupon}', [CouponController::class, 'destroy'])->middleware('permission:admin.coupons.delete,admin.resorts.delete');
+
+    // Post-purchase bounce-back voucher campaign (booking confirmation emails)
+    Route::get('settings/general', [SettingController::class, 'showGeneral'])
+        ->middleware('permission:admin.settings.manage,settings.update,admin.resorts.view,resort.dashboard.view');
+    Route::put('settings/general', [SettingController::class, 'updateGeneral'])
+        ->middleware('permission:admin.settings.manage,settings.update,admin.resorts.update');
+    // Multipart logo uploads (PHP does not populate files on PUT)
+    Route::post('settings/general', [SettingController::class, 'updateGeneral'])
+        ->middleware('permission:admin.settings.manage,settings.update,admin.resorts.update');
+    Route::get('settings/email-campaigns', [SettingController::class, 'showEmailCampaigns'])->middleware('permission:admin.resorts.view,resort.dashboard.view');
+    Route::put('settings/email-campaigns', [SettingController::class, 'updateEmailCampaigns'])->middleware('permission:admin.resorts.update,resort.dashboard.view');
+
+      // Dashboard UI label dictionary (General Settings)
+    Route::get('settings/ui-translations', [DashboardTranslationController::class, 'index'])
+        ->middleware('permission:admin.settings.view,settings.update,admin.settings.manage');
+    Route::put('settings/ui-translations', [DashboardTranslationController::class, 'update'])
+        ->middleware('permission:settings.update,admin.settings.manage');
+    Route::post('settings/ui-translations/key', [DashboardTranslationController::class, 'storeKey'])
+        ->middleware('permission:settings.update,admin.settings.manage');
+    Route::post('settings/ui-translations/reset', [DashboardTranslationController::class, 'reset'])
+        ->middleware('permission:settings.update,admin.settings.manage');
+
+    // Legal / policy CMS
+    Route::get('legal-documents', [LegalDocumentController::class, 'index'])
+        ->middleware('permission:admin.settings.view,settings.update,admin.settings.manage');
+    Route::put('legal-documents/{slug}', [LegalDocumentController::class, 'update'])
+        ->middleware('permission:settings.update,admin.settings.manage');
+    Route::post('legal-documents/{slug}/cover', [LegalDocumentController::class, 'uploadCover'])
+        ->middleware('permission:settings.update,admin.settings.manage');
+
+    // Guests & Reviews (read-only list/detail; guest writes go through admin/users)
+    Route::get('guests/activity-logs', [ActivityLogController::class, 'guestIndex'])
+        ->middleware('permission:admin.users.view,resort.guests.view');
+    Route::apiResource('guests', GuestController::class)
+        ->only(['index', 'show'])
+        ->middleware([
+            'index' => 'permission:admin.users.view,resort.guests.view,resort.bookings.view,resort.bookings.create',
+            'show' => 'permission:admin.users.view,resort.guests.view',
+        ]);
 
     $guestInquiryView = 'permission:admin.resorts.view,resort.guests.view,resort.bookings.view';
     $guestInquiryManage = 'permission:admin.resorts.update,resort.guests.update,resort.bookings.update';
@@ -313,6 +379,17 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
     Route::patch('contact-inquiries/{contact_inquiry}', [ContactInquiryAdminController::class, 'update'])->middleware($guestInquiryManage);
     Route::put('contact-inquiries/{contact_inquiry}', [ContactInquiryAdminController::class, 'update'])->middleware($guestInquiryManage);
 
+    Route::get('menu-item-reviews', [MenuItemReviewController::class, 'index'])
+        ->middleware('permission:admin.restaurant.view,restaurant.dashboard.view,admin.resorts.view');
+    Route::get('menu-item-reviews/{menu_item_review}', [MenuItemReviewController::class, 'show'])
+        ->middleware('permission:admin.restaurant.view,restaurant.dashboard.view,admin.resorts.view');
+    Route::put('menu-item-reviews/{menu_item_review}', [MenuItemReviewController::class, 'update'])
+        ->middleware('permission:admin.restaurant.update,restaurant.menu.manage,restaurant.dashboard.view,admin.resorts.update');
+    Route::patch('menu-item-reviews/{menu_item_review}', [MenuItemReviewController::class, 'update'])
+        ->middleware('permission:admin.restaurant.update,restaurant.menu.manage,restaurant.dashboard.view,admin.resorts.update');
+    Route::delete('menu-item-reviews/{menu_item_review}', [MenuItemReviewController::class, 'destroy'])
+        ->middleware('permission:admin.restaurant.delete,restaurant.menu.manage,admin.resorts.delete');
+
     Route::get('reviews',           [ReviewController::class, 'index'])  ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.rooms.view');
     Route::post('reviews',          [ReviewController::class, 'store'])  ->middleware('permission:admin.resorts.create');
     Route::get('reviews/{review}',  [ReviewController::class, 'show'])   ->middleware('permission:admin.resorts.view,resort.dashboard.view,resort.rooms.view');
@@ -322,8 +399,10 @@ Route::middleware('auth:sanctum')->prefix('admin')->group(function () {
 });
 
 // Resort routes
-Route::middleware('auth:sanctum')->prefix('resort')->group(function () {
+Route::middleware(['auth:sanctum', 'token.version'])->prefix('resort')->group(function () {
     Route::get('dashboard', [ResortDashboardController::class, 'index'])->middleware('permission:resort.dashboard.view');
+    Route::get('dashboard/export', [ResortDashboardController::class, 'export'])
+        ->middleware(['permission:resort.dashboard.view', 'throttle:10,1']);
     Route::get('staff',           [ResortStaffController::class, 'index'])  ->middleware('permission:resort.staff.view');
     Route::post('staff',          [ResortStaffController::class, 'store'])  ->middleware('permission:resort.staff.create');
     Route::get('staff/{user}',    [ResortStaffController::class, 'show'])   ->middleware('permission:resort.staff.view');

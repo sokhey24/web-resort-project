@@ -5,6 +5,7 @@ import { useApp } from '../../context/AppContext.jsx';
 import { useBookingDraft } from '../../hooks/useBookingDraft.js';
 import { addDaysToIsoDate } from '../../util/bookingAvailability.js';
 import { defaultBranchStayDates } from '../../util/branchBooking.js';
+import { shiftStayForCheckIn } from '../../util/dateUtils.js';
 import { getBranchRoomTypeFilterOptions } from './branchRoomFilters.js';
 
 function QuickBookField({ icon: Icon, label, children, className = '' }) {
@@ -77,10 +78,9 @@ export function BranchQuickBookBar({
   ]);
 
   const handleCheckInChange = (value) => {
-    setCheckIn(value);
-    if (value && checkOut && value >= checkOut) {
-      setCheckOut(addDaysToIsoDate(value, 2));
-    }
+    const next = shiftStayForCheckIn(value, checkIn, checkOut);
+    setCheckIn(next.checkIn);
+    setCheckOut(next.checkOut);
   };
 
   const handleApply = (e) => {

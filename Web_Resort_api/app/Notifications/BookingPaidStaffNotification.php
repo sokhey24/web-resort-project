@@ -7,9 +7,13 @@ use App\Models\Payment;
 
 class BookingPaidStaffNotification extends RmsDatabaseNotification
 {
+    /**
+     * @param  array<string, mixed>  $payload  Enriched payload built by NotificationService::bookingPayload().
+     */
     public function __construct(
         protected Booking $booking,
         protected Payment $payment,
+        protected array $payload = [],
     ) {}
 
     public function preferenceCategory(): string
@@ -20,18 +24,18 @@ class BookingPaidStaffNotification extends RmsDatabaseNotification
     public function toDatabase(object $notifiable): array
     {
         $this->booking->loadMissing(['user']);
+        $guestName = $this->payload['guest_name'] ?? $this->booking->user?->name ?? 'Guest';
 
-        return [
-            'category' => 'payment',
-            'action' => 'updated',
+        return array_merge([
+            'category' => 'bookings',
+            'action' => 'paid',
             'title' => 'Payment received',
             'message' => ($this->booking->booking_code ?? 'Booking').' · $'.number_format((float) $this->payment->paid_amount, 2),
-            'booking_code' => $this->booking->booking_code,
-            'user_name' => $this->booking->user?->name ?? 'Guest',
-            'status' => $this->booking->status,
+            'user_name' => $guestName,
+            'payment_amount' => (float) $this->payment->paid_amount,
             'entity_type' => 'booking',
             'entity_id' => $this->booking->id,
-            'url' => '/payment-room',
-        ];
+            'url' => '/resort/payments',
+        ], $this->payload);
     }
 }

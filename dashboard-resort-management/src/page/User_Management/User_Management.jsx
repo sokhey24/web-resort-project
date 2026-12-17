@@ -3,9 +3,32 @@ import { useNavigate } from "react-router-dom";
 import { MdEdit, MdDelete, MdSearch, MdAdd, MdClose, MdPerson, MdManageAccounts } from "react-icons/md";
 import { request } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
-import { Button } from "antd";
+import { Button, Tooltip } from "antd";
+import { KeyOutlined } from "@ant-design/icons";
 import usePermission from "../../util/usePermission";
 import { ProfileStore } from "../../store/ProfileStore";
+import useCatalogData from "../../hooks/useCatalogData";
+import { useBranchStore } from "../../store/useBranchStore";
+import { hasGlobalBranchAccess } from "../../util/branchScope";
+import ResetPasswordModal from "./ResetPasswordModal";
+import ConfirmDialog from "../../components/ConfirmDialog";
+
+function roleRequiresBranch(role) {
+  return Boolean(role) && !["admin", "super_admin"].includes(role);
+}
+
+function primaryBranch(user) {
+  const branches = user?.branches ?? [];
+  return branches.find((b) => b.pivot?.is_primary || b.is_primary) ?? branches[0] ?? null;
+}
+
+function assignableBranches(branches, profile, roles, selectedBranchId, branchScopeLocked) {
+  if (hasGlobalBranchAccess(profile, roles) && !branchScopeLocked) return branches;
+  const assignedIds = (profile?.assigned_branches ?? []).map((b) => Number(b.id)).filter(Boolean);
+  if (assignedIds.length) return branches.filter((b) => assignedIds.includes(Number(b.id)));
+  if (selectedBranchId) return branches.filter((b) => Number(b.id) === Number(selectedBranchId));
+  return [];
+}
 
 const PAGE_SIZE = 8;
 
@@ -51,15 +74,32 @@ function BadgeRole({ role, dark }) {
   );
 }
 
-function UserModal({ user, onClose, onSaved, dark, availableRoles }) {
+function UserModal({ user, onClose, onSaved, dark, availableRoles, branches }) {
   const isEdit = !!user;
+  const { profile, roles } = ProfileStore();
+  const { selectedBranchId, branchScopeLocked } = useBranchStore();
+  const defaultRole = availableRoles.find((r) => r.name !== "admin" && r.name !== "super_admin")?.name
+    ?? availableRoles[0]?.name
+    ?? "";
+  const branchOptions = assignableBranches(branches, profile, roles, selectedBranchId, branchScopeLocked);
+  const defaultBranchId = branchScopeLocked
+    ? selectedBranchId ?? ""
+    : (primaryBranch(user)?.id ?? "");
   const [form, setForm] = useState(
     isEdit
-      ? { name: user.name, email: user.email, phone: user.phone ?? "", role: user.roles?.[0]?.name ?? "", status: user.status }
-      : { name: "", email: "", phone: "", password: "", role: availableRoles[0]?.name ?? "", status: "active" }
+      ? {
+          name: user.name,
+          email: user.email,
+          phone: user.phone ?? "",
+          role: user.roles?.[0]?.name ?? "",
+          status: user.status,
+          branch_id: primaryBranch(user)?.id ?? defaultBranchId,
+        }
+      : { name: "", email: "", phone: "", password: "", role: defaultRole, status: "active", branch_id: defaultBranchId }
   );
   const [saving, setSaving] = useState(false);
   const [errs,   setErrs]   = useState({});
+  const needsBranch = roleRequiresBranch(form.role);
 
   const validate = () => {
     const e = {};
@@ -67,6 +107,7 @@ function UserModal({ user, onClose, onSaved, dark, availableRoles }) {
     if (!form.email.trim()) e.email = "Email is required.";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) e.email = "Please enter a valid email.";
     if (!isEdit && form.password.length < 8) e.password = "Password must be at least 8 characters.";
+    if (needsBranch && !form.branch_id) e.branch_id = "Branch assignment is required for this role.";
     setErrs(e);
     return !Object.keys(e).length;
   };
@@ -74,9 +115,15 @@ function UserModal({ user, onClose, onSaved, dark, availableRoles }) {
   const handleSave = async () => {
     if (!validate()) return;
     setSaving(true);
-    const payload = isEdit
-      ? { name: form.name, email: form.email, phone: form.phone, status: form.status, role: form.role }
-      : form;
+    const payload = {
+      name: form.name,
+      email: form.email,
+      phone: form.phone,
+      status: form.status,
+      role: form.role,
+    };
+    if (!isEdit) payload.password = form.password;
+    if (needsBranch && form.branch_id) payload.branch_id = Number(form.branch_id);
     const res = isEdit
       ? await request(`admin/users/${user.id}`, "put", payload)
       : await request("admin/users", "post", payload);
@@ -135,6 +182,23 @@ function UserModal({ user, onClose, onSaved, dark, availableRoles }) {
               {availableRoles.map(r => <option key={r.name} value={r.name}>{r.display_name || r.name}</option>)}
             </select>
           </div>
+          {needsBranch && (
+            <div>
+              <label className={labelCls}>Branch <span className="text-red-500">*</span></label>
+              <select
+                value={form.branch_id ?? ""}
+                onChange={set("branch_id")}
+                disabled={branchScopeLocked}
+                className={inputCls("branch_id")}
+              >
+                <option value="">Select branch</option>
+                {branchOptions.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+              {errMsg("branch_id")}
+            </div>
+          )}
           <div>
             <label className={labelCls}>Status</label>
             <select value={form.status} onChange={set("status")} className={inputCls("status")}>
@@ -171,8 +235,12 @@ export default function UserManagement() {
   const [page,          setPage]          = useState(1);
   const [editing,       setEditing]       = useState(null);
   const [adding,        setAdding]        = useState(false);
+  const [resetUser,     setResetUser]     = useState(null);
+  const [deleteUser,    setDeleteUser]    = useState(null);
+  const [deleteBusy,    setDeleteBusy]    = useState(false);
 
   const { profile } = ProfileStore();
+  const { branches } = useCatalogData();
 
   const load = () => {
     setLoading(true);
@@ -208,9 +276,12 @@ export default function UserManagement() {
     );
   }, [users, search, roleFilter]);
 
-  const handleDelete = async (id) => {
-    if (!window.confirm("Delete this user?")) return;
-    await request(`admin/users/${id}`, "delete");
+  const confirmDeleteUser = async () => {
+    if (!deleteUser) return;
+    setDeleteBusy(true);
+    await request(`admin/users/${deleteUser.id}`, "delete");
+    setDeleteBusy(false);
+    setDeleteUser(null);
     load();
   };
 
@@ -280,6 +351,7 @@ export default function UserManagement() {
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider w-12 ${thText}`}>No.</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>User</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Role</th>
+                <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Branch</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Phone</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Status</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Created</th>
@@ -288,9 +360,9 @@ export default function UserManagement() {
             </thead>
             <tbody className={`${tbody} divide-y`}>
               {loading ? (
-                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
+                <tr><td colSpan={8} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
               ) : pageItems.length === 0 ? (
-                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>No users found</td></tr>
+                <tr><td colSpan={8} className={`py-16 text-center text-sm ${subText}`}>No users found</td></tr>
               ) : pageItems.map((user, idx) => (
                 <tr key={user.id} className={`transition-colors ${rowHover}`}>
                   <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
@@ -308,18 +380,31 @@ export default function UserManagement() {
                   <td className="px-6 py-4 whitespace-nowrap">
                     <BadgeRole role={user.roles?.[0]?.name} dark={dark} />
                   </td>
+                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{primaryBranch(user)?.name ?? "—"}</td>
                   <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{user.phone ?? "—"}</td>
                   <td className="px-6 py-4 whitespace-nowrap"><BadgeStatus status={user.status} dark={dark} /></td>
                   <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellMuted}`}>{user.created_at?.slice(0, 10)}</td>
                   <td className="px-4 py-4">
                     <div className="flex items-center justify-center gap-1.5">
                       {can("admin.users.update") && (
-                        <Button onClick={() => setEditing(user)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                            dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-[#FFF3E8] text-[#FF6B00] hover:bg-orange-100"
-                          }`}>
-                          <MdEdit size={14} /> Edit
-                        </Button>
+                        <>
+                          <Button onClick={() => setEditing(user)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                              dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-[#FFF3E8] text-[#FF6B00] hover:bg-orange-100"
+                            }`}>
+                            <MdEdit size={14} /> Edit
+                          </Button>
+                          <Tooltip title="Reset Password (កំណត់លេខសម្ងាត់ថ្មី)">
+                            <Button
+                              type="text"
+                              icon={<KeyOutlined style={{ color: "#722ed1" }} />}
+                              onClick={() => setResetUser(user)}
+                              className={`inline-flex items-center justify-center px-2 py-1 rounded-lg ${
+                                dark ? "hover:bg-purple-900/40" : "hover:bg-purple-50"
+                              }`}
+                            />
+                          </Tooltip>
+                        </>
                       )}
                       {can("admin.permissions.view") && (
                         <Button onClick={() => navigate(`/user_management/users/${user.id}/permissions`)}
@@ -330,7 +415,7 @@ export default function UserManagement() {
                         </Button>
                       )}
                       {can("admin.users.delete") && (
-                        <Button onClick={() => handleDelete(user.id)}
+                        <Button onClick={() => setDeleteUser(user)}
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
                             dark ? "bg-red-900/40 text-red-400 hover:bg-red-900/70" : "bg-red-50 text-red-600 hover:bg-red-100"
                           }`}>
@@ -367,8 +452,30 @@ export default function UserManagement() {
           onSaved={load}
           dark={dark}
           availableRoles={availableRoles}
+          branches={branches}
         />
       )}
+
+      <ResetPasswordModal
+        user={resetUser}
+        open={Boolean(resetUser)}
+        onClose={() => setResetUser(null)}
+        dark={dark}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteUser)}
+        dark={dark}
+        title="Delete system user"
+        message={deleteUser ? `User: ${deleteUser.name ?? deleteUser.email} (${deleteUser.email ?? `ID ${deleteUser.id}`})` : ""}
+        sub="This action is irreversible. The account, roles, and access will be permanently removed."
+        confirmText="Delete user"
+        cancelText="Cancel"
+        danger
+        loading={deleteBusy}
+        onConfirm={confirmDeleteUser}
+        onCancel={() => !deleteBusy && setDeleteUser(null)}
+      />
     </div>
   );
 }

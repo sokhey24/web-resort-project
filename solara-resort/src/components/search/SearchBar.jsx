@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MapPin, Calendar, Users, Search, ChevronDown } from 'lucide-react';
 import { useApp } from '../../context/AppContext.jsx';
-import { applySearchCriteria, buildResortsSearchPath } from '../../util/searchParams.js';
+import { addDaysToIso, shiftStayForCheckIn, todayLocalIso } from '../../util/dateUtils.js';
+import {
+  applySearchCriteria,
+  buildBranchesSearchPath,
+  buildResortsSearchPath,
+} from '../../util/searchParams.js';
 
 function SearchField({ icon: Icon, label, children, className = '' }) {
   return (
@@ -45,6 +50,18 @@ export const SearchBar = ({
   const [destination, setDestination] = useState(initialDestination);
   const [checkIn, setCheckIn] = useState(initialCheckIn);
   const [checkOut, setCheckOut] = useState(initialCheckOut);
+
+  // Dates are optional here, so only auto-shift an existing check-out that is no longer after check-in.
+  const handleCheckInChange = (value) => {
+    const next = shiftStayForCheckIn(value, checkIn, checkOut);
+    setCheckIn(next.checkIn);
+    setCheckOut(next.checkOut);
+  };
+
+  const handleCheckOutChange = (value) => {
+    if (!value || !checkIn || value <= checkIn) return;
+    setCheckOut(value);
+  };
   const [guests, setGuests] = useState(initialGuests);
   const [children, setChildren] = useState(initialChildren);
   const [rooms, setRooms] = useState(initialRooms);
@@ -105,6 +122,7 @@ export const SearchBar = ({
       adults: guests,
       children,
       roomsCount: rooms,
+      isCustomStay: true,
     });
 
     if (onSearch) {
@@ -130,7 +148,7 @@ export const SearchBar = ({
   return (
     <form
       onSubmit={handleSubmit}
-      className={`w-full rounded-2xl border border-slate-600/60 bg-[#0f1419]/92 backdrop-blur-md shadow-[0_20px_50px_rgba(0,0,0,0.45)] p-2 sm:p-2.5 transition-all ${className}`}
+      className={`w-full rounded-2xl border border-amber-500/20 bg-[#0f1419]/85 backdrop-blur-md shadow-[0_16px_40px_rgba(0,0,0,0.32)] p-2 sm:p-2.5 transition-all ${className}`}
     >
       <div className="flex flex-col lg:flex-row lg:items-stretch gap-2">
         <SearchField icon={MapPin} label={t('search.branchLocation', 'Select Branch / Location')}>
@@ -161,7 +179,8 @@ export const SearchBar = ({
             <input
               type="date"
               value={checkIn}
-              onChange={(e) => setCheckIn(e.target.value)}
+              min={todayLocalIso()}
+              onChange={(e) => handleCheckInChange(e.target.value)}
               className={`${fieldControlClass} pr-8 [color-scheme:dark]`}
             />
             <Calendar className="absolute right-0 w-3.5 h-3.5 text-slate-500 pointer-events-none" strokeWidth={1.75} aria-hidden />
@@ -173,7 +192,8 @@ export const SearchBar = ({
             <input
               type="date"
               value={checkOut}
-              onChange={(e) => setCheckOut(e.target.value)}
+              min={checkIn ? addDaysToIso(checkIn, 1) : todayLocalIso()}
+              onChange={(e) => handleCheckOutChange(e.target.value)}
               className={`${fieldControlClass} pr-8 [color-scheme:dark]`}
             />
             <Calendar className="absolute right-0 w-3.5 h-3.5 text-slate-500 pointer-events-none" strokeWidth={1.75} aria-hidden />

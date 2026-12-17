@@ -16,18 +16,19 @@ export function CmsScalarField({
   textarea = false,
   rows = 3,
   placeholder,
+  fallback,
   langTag,
   embedded = false,
 }) {
   const { label: labelCls, inputClass, sectionDivider: dividerCls } = useCmsTheme();
   const stored = getCmsValue(grouped, section, fieldKey);
-  const [value, setValue] = useState(stored);
+  const [value, setValue] = useState(stored || fallback || "");
   const [saving, setSaving] = useState(false);
   const dirty = value !== stored;
 
   useEffect(() => {
-    setValue(stored);
-  }, [stored]);
+    setValue(stored || fallback || "");
+  }, [stored, fallback]);
 
   const save = async () => {
     setSaving(true);
@@ -61,9 +62,14 @@ export function CmsScalarField({
         className={`flex-1 ${inputClass}`}
         rows={textarea ? rows : undefined}
         value={value}
-        placeholder={placeholder}
+        placeholder={placeholder || (fallback && !stored ? `Default: ${fallback}` : undefined)}
         onChange={(e) => setValue(e.target.value)}
       />
+      {fallback && !stored && (
+        <p className="text-[11px] text-emerald-700 dark:text-emerald-400 m-0">
+          Pre-filled from the guest-site default. Save to store in CMS.
+        </p>
+      )}
       <Button
         type="primary"
         size="small"
@@ -96,6 +102,8 @@ export function CmsBilingualScalarGroup({
   onSaved,
   textarea = false,
   rows = 3,
+  fallbackEn,
+  fallbackKm,
 }) {
   const { title: titleCls, sectionDivider: dividerCls } = useCmsTheme();
 
@@ -112,6 +120,7 @@ export function CmsBilingualScalarGroup({
           textarea={textarea}
           rows={rows}
           langTag="EN"
+          fallback={fallbackEn}
           embedded
         />
         <CmsScalarField
@@ -123,6 +132,7 @@ export function CmsBilingualScalarGroup({
           textarea={textarea}
           rows={rows}
           langTag="🇰🇭 KM"
+          fallback={fallbackKm}
           embedded
         />
       </div>

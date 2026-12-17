@@ -4,7 +4,9 @@ namespace App\Jobs;
 
 use App\Mail\StaffBookingAlertMail;
 use App\Models\Booking;
+use App\Models\User;
 use App\Services\DomainTaskGate;
+use App\Services\NotificationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -18,7 +20,7 @@ class NotifyStaffNewBookingJob implements ShouldQueue
 
     public function __construct(public readonly int $bookingId) {}
 
-    public function handle(DomainTaskGate $gate): void
+    public function handle(DomainTaskGate $gate, NotificationService $notifications): void
     {
         if (! $gate->claim("staff_new_booking:{$this->bookingId}")) {
             return;
@@ -31,6 +33,19 @@ class NotifyStaffNewBookingJob implements ShouldQueue
 
         $inbox = (string) config('services.resort.staff_inbox');
         if ($inbox === '') {
+            return;
+        }
+
+        $staffUser = User::query()->where('email', $inbox)->first();
+        if ($staffUser) {
+            $userPrefs = is_array($staffUser->preferences) ? ($staffUser->preferences['notifications'] ?? []) : [];
+            if (isset($userPrefs['email']) && ! $userPrefs['email']) {
+                return;
+            }
+            if (isset($userPrefs['categories']['bookings']) && ! $userPrefs['categories']['bookings']) {
+                return;
+            }
+        } elseif (! $notifications->staffInboxAcceptsEmail($inbox, 'bookings')) {
             return;
         }
 

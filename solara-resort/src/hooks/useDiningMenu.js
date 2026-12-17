@@ -1,24 +1,48 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchFoodCategories, fetchMenuItem, fetchMenuItems } from '../services/api/diningApi.js';
 import { getApiErrorMessage } from '../services/api/errors.js';
 import { mapFoodCategoriesList, mapMenuItemFromApi, mapMenuItemsList } from '../util/mapMenuItem.js';
 
-export function useDiningMenu() {
+function branchMenuQueryParams(scopedBranchId, strictBranch) {
+  if (!scopedBranchId) return {};
+  const params = { branch_id: scopedBranchId };
+  if (strictBranch) {
+    params.strict_branch = '1';
+  } else {
+    params.strict_branch = '0';
+  }
+  return params;
+}
+
+export function useDiningMenu({ branchId, strictBranch = false, enabled = true } = {}) {
+  const scopedBranchId =
+    branchId != null && branchId !== '' && branchId !== 'all' ? String(branchId) : null;
+
+  const branchParams = useMemo(
+    () => branchMenuQueryParams(scopedBranchId, strictBranch),
+    [scopedBranchId, strictBranch]
+  );
+
   const categoriesQuery = useQuery({
-    queryKey: ['dining', 'food-categories'],
-    queryFn: async () => mapFoodCategoriesList(await fetchFoodCategories()),
+    queryKey: ['dining', 'food-categories', scopedBranchId, strictBranch],
+    queryFn: async () =>
+      mapFoodCategoriesList(await fetchFoodCategories(branchParams)),
+    enabled,
     retry: 1,
     staleTime: 60_000,
   });
 
   const menuQuery = useQuery({
-    queryKey: ['dining', 'menu-items'],
-    queryFn: async () => mapMenuItemsList(await fetchMenuItems()),
+    queryKey: ['dining', 'menu-items', scopedBranchId, strictBranch],
+    queryFn: async () => mapMenuItemsList(await fetchMenuItems(branchParams)),
+    enabled,
     retry: 1,
     staleTime: 60_000,
   });
 
-  const loading = categoriesQuery.isLoading || menuQuery.isLoading;
+  const loading =
+    enabled && (categoriesQuery.isLoading || menuQuery.isLoading);
   const error =
     categoriesQuery.isError || menuQuery.isError
       ? getApiErrorMessage(categoriesQuery.error || menuQuery.error)
@@ -35,6 +59,8 @@ export function useDiningMenu() {
     },
   };
 }
+
+export { usePopularDishes } from './usePopularDishes.js';
 
 export function useMenuItem(menuItemId, { enabled = true } = {}) {
   const id = menuItemId ? String(menuItemId) : '';

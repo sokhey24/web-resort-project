@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\Branch;
+use App\Services\ActivityLogger;
+use App\Services\BranchAccessService;
+use App\Services\ReportExportService;
 use App\Services\ReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -11,7 +13,11 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ReportController extends Controller
 {
-    public function __construct(protected ReportService $reports) {}
+    public function __construct(
+        protected ReportService $reports,
+        protected ReportExportService $exportService,
+        protected ActivityLogger $activityLogger,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -77,43 +83,69 @@ class ReportController extends Controller
         ]);
     }
 
-    public function exportCsv(Request $request): StreamedResponse
+    public function export(Request $request): StreamedResponse
     {
-        $filters = $this->validatedFilters($request);
-        $rows = $this->reports->dailyBreakdown($filters, $request->user(), 1, 10000)['rows'] ?? [];
+        $request->validate([
+            'format' => 'nullable|in:xlsx,csv',
+            'search' => 'nullable|string|max:200',
+        ]);
 
-        $branchName = 'All branches';
+        $filters = $this->validatedFilters($request);
+        $format = $request->input('format', 'csv');
+        $search = $request->input('search');
+
         if (! empty($filters['branch_id'])) {
-            $branchName = Branch::query()->whereKey((int) $filters['branch_id'])->value('name')
-                ?? 'Branch #'.$filters['branch_id'];
+            app(BranchAccessService::class)->assertBranchAccessible(
+                $request->user(),
+                (int) $filters['branch_id']
+            );
         }
 
-        $filename = 'resort-report-'.($filters['date_from'] ?? 'all').'-to-'.($filters['date_to'] ?? 'all').'.csv';
+        $payload = $this->exportService->buildPayload($filters, $request->user(), $search);
+        $filename = $this->exportService->buildFilename($filters, $payload, $format);
 
-        return response()->streamDownload(function () use ($rows, $branchName) {
-            $out = fopen('php://output', 'w');
-            fputcsv($out, ['Branch Name', 'Date', 'Bookings', 'Guests', 'Revenue', 'Paid', 'Pending', 'Active stays']);
-            foreach ($rows as $row) {
-                fputcsv($out, [
-                    $branchName,
-                    $row['date'],
-                    $row['bookings'],
-                    $row['guests'],
-                    $row['revenue'],
-                    $row['paid'],
-                    $row['pending'],
-                    $row['active_stays'],
-                ]);
-            }
-            fclose($out);
-        }, $filename, [
-            'Content-Type' => 'text/csv',
-        ]);
+        $this->activityLogger->log(
+            $request->user(),
+            'reports_exported',
+            'Exported reports workbook',
+            [
+                'format' => $format,
+                'branch_id' => $filters['branch_id'] ?? null,
+                'resort_id' => $filters['resort_id'] ?? null,
+                'filters' => $filters,
+            ]
+        );
+
+        $contentType = $format === 'csv'
+            ? 'text/csv; charset=UTF-8'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+        return response()->streamDownload(
+            function () use ($payload, $format) {
+                if ($format === 'csv') {
+                    $this->exportService->writeCsv($payload);
+                } else {
+                    $this->exportService->writeXlsx($payload);
+                }
+            },
+            $filename,
+            [
+                'Content-Type' => $contentType,
+                'Access-Control-Expose-Headers' => 'Content-Disposition',
+            ]
+        );
     }
 
     /** @return array<string, mixed> */
     protected function validatedFilters(Request $request): array
     {
+        if ($request->input('branch_id') === 'all') {
+            $request->merge(['branch_id' => null]);
+        }
+        if ($request->input('resort_id') === 'all') {
+            $request->merge(['resort_id' => null]);
+        }
+
         $request->validate([
             'date_from'  => 'nullable|date',
             'date_to'    => 'nullable|date|after_or_equal:date_from',

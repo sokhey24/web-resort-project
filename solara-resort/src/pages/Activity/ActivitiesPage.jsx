@@ -3,29 +3,39 @@ import { HeroSection } from '../../components/ui/HeroSection.jsx';
 import { Button } from '../../components/ui/Button.jsx';
 import { MARKETING_IMAGES } from '../../constants/marketingImages.js';
 import { useApp } from '../../context/AppContext.jsx';
-import { ACTIVITIES_FIXTURE, ACTIVITY_CATEGORY_VALUES } from '../../data/activitiesData.js';
+import { ACTIVITY_CATEGORY_VALUES } from '../../data/activitiesData.js';
 import { EmptyState } from '../../components/ui/EmptyState.jsx';
+import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import { ActivityFilters } from '../../components/activities/ActivityFilters.jsx';
 import { ActivityCard } from '../../components/activities/ActivityCard.jsx';
+import { ActivityCardSkeleton } from '../../components/activities/ActivityCardSkeleton.jsx';
 import { ActivityBookingModal } from '../../components/activities/ActivityBookingModal.jsx';
 import { normalizeCategory } from '../../components/activities/activityBookingUtils.js';
 import { paginateItems } from '../../util/paginateList.js';
 import { ListPagination } from '../../components/ui/ListPagination.jsx';
 import { Sparkles } from 'lucide-react';
 import { useWebsiteContent } from '../../hooks/useWebsiteContent.js';
-import { pickMarketingList } from '../../util/marketingContent.js';
+import { resolveLiveMarketingList } from '../../util/marketingContent.js';
+import { useHashScroll } from '../../hooks/useHashScroll.js';
+import { useLocation } from 'react-router-dom';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+import { resolveActivityImage } from '../../util/media.js';
+import { ROUTES } from '../../config/routes.js';
+import { CatalogListLoadingPanel } from '../../components/common/CatalogListLoading.jsx';
 
 const ACTIVITIES_PAGE_SIZE = 6;
 
 export const ActivitiesPage = () => {
+  const location = useLocation();
   const { currency, t, localize, language, user } = useApp();
-  const { activities: cmsActivities, loading: cmsLoading } = useWebsiteContent();
+  const { activities: cmsActivities, loading: cmsLoading, error: cmsError, reload: reloadCms } =
+    useWebsiteContent();
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [listPage, setListPage] = useState(1);
   const [selectedActivity, setSelectedActivity] = useState(null);
 
-  const catalog = useMemo(
-    () => pickMarketingList(cmsActivities, cmsLoading, ACTIVITIES_FIXTURE),
+  const { items: catalog, loading: catalogLoading, isEmpty: catalogEmpty } = useMemo(
+    () => resolveLiveMarketingList(cmsActivities, cmsLoading),
     [cmsActivities, cmsLoading]
   );
 
@@ -85,7 +95,7 @@ export const ActivitiesPage = () => {
   }, [listPage, activitiesPagination.totalPages]);
 
   const pagedActivities = activitiesPagination.items;
-  const filterEmpty = filteredActivities.length === 0;
+  const filterEmpty = !catalogLoading && !catalogEmpty && filteredActivities.length === 0;
 
   const openBookingModal = useCallback((rawActivity) => {
     setSelectedActivity(rawActivity);
@@ -95,9 +105,22 @@ export const ActivitiesPage = () => {
     setSelectedActivity(null);
   }, []);
 
-  const scrollToCatalog = () => {
-    document.getElementById('activities-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
+  const scrollToCatalog = useHashScroll(['activities-catalog']);
+
+  const activitiesOgImage = useMemo(() => {
+    const fromCatalog = catalog.find((a) => a.image)?.image;
+    return resolveActivityImage(fromCatalog || MARKETING_IMAGES.villa);
+  }, [catalog]);
+
+  useDocumentMeta({
+    title: t('activities.pageTitle', 'Curated Adventures & Cultural Encounters'),
+    description: t(
+      'activities.pageSubtitle',
+      'Sail private catamarans, meditate before ancient stone temples at dawn, or master the ancient art of royal Khmer gastronomy.'
+    ),
+    canonicalPath: `${ROUTES.activities}${location.search}`,
+    ogImage: activitiesOgImage || undefined,
+  });
 
   const selectedDisplay = selectedActivity
     ? (localize ? localize(selectedActivity) : selectedActivity)
@@ -196,7 +219,26 @@ export const ActivitiesPage = () => {
           ariaLabel={t('activities.exploreTitle', 'Resort experiences & adventures')}
         />
 
-        {filterEmpty ? (
+        {cmsError ? (
+          <ErrorState
+            title={t('activities.loadError', 'Unable to load experiences.')}
+            message={cmsError}
+            onRetry={reloadCms}
+            retryText={t('common.tryAgain', 'Try Again')}
+          />
+        ) : catalogLoading ? (
+          <div id="activities-catalog" className="scroll-mt-24">
+            <CatalogListLoadingPanel message={t('common.loadingActivities')} />
+          </div>
+        ) : catalogEmpty ? (
+          <EmptyState
+            title={t('activities.emptyTitle', 'Experiences coming soon')}
+            description={t(
+              'activities.emptyDesc',
+              'Our concierge team is preparing curated activities. Please check back shortly.'
+            )}
+          />
+        ) : filterEmpty ? (
           <EmptyState
             title={t('activities.emptyFilterTitle', 'No experiences found')}
             description={t('activities.emptyCategoryDesc', 'Try another category or view all experiences.')}
@@ -207,7 +249,7 @@ export const ActivitiesPage = () => {
             }}
           />
         ) : (
-          <div id="activities-catalog">
+          <div id="activities-catalog" className="scroll-mt-24">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
               {pagedActivities.map((rawAct) => {
                 const act = localize ? localize(rawAct) : rawAct;
@@ -236,7 +278,7 @@ export const ActivitiesPage = () => {
                 language={language}
                 onPageChange={(nextPage) => {
                   setListPage(nextPage);
-                  document.getElementById('activities-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  scrollToCatalog('activities-catalog');
                 }}
               />
             )}

@@ -1,13 +1,25 @@
 import axiosClient from './axiosClient.js';
 import { resolveStorageUrl } from '../../util/media.js';
 
+/** Omit empty catalogue params so Laravel validation stays clean. */
+export function serializeCatalogParams(params = {}) {
+  const out = {};
+  Object.entries(params).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    out[key] = value;
+  });
+  return out;
+}
+
 export async function fetchResorts(params = {}) {
   const { data } = await axiosClient.get('customer/resorts', { params });
   return data;
 }
 
 export async function fetchBranches(params = {}) {
-  const { data } = await axiosClient.get('customer/branches', { params });
+  const { data } = await axiosClient.get('customer/branches', {
+    params: serializeCatalogParams(params),
+  });
   return data;
 }
 
@@ -26,8 +38,11 @@ export async function fetchResort(resortId) {
   return data?.data ?? data;
 }
 
-export async function fetchRooms(params = {}) {
-  const { data } = await axiosClient.get('customer/rooms', { params });
+export async function fetchRooms(params = {}, { signal } = {}) {
+  const { data } = await axiosClient.get('customer/rooms', {
+    params: serializeCatalogParams(params),
+    ...(signal ? { signal } : {}),
+  });
   return data;
 }
 

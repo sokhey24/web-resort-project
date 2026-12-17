@@ -44,6 +44,9 @@ class GuestFolioTest extends TestCase
         $role->permissions()->attach(
             Permission::firstOrCreate(['name' => 'resort.payments.create'], ['description' => 'pay'])->id
         );
+        $role->permissions()->attach(
+            Permission::firstOrCreate(['name' => 'payments.create'], ['description' => 'create payments'])->id
+        );
 
         $staff = User::create(['name' => 'Staff', 'email' => $email, 'password' => bcrypt('secret')]);
         $staff->roles()->attach($role->id);

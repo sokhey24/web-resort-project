@@ -1,7 +1,0 @@
-{
-  "name": "Solara Luxury Resort & Spa",
-  "description": "Experience world-class luxury, beachfront retreats, fine dining, and seamless reservations at Solara Resort.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
-

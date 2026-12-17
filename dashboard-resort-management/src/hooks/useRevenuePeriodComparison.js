@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { request } from "../util/request";
 import { buildQS } from "../page/FilterData/Filter_data";
 import {
@@ -18,6 +18,7 @@ export function useRevenuePeriodComparison(filter, branchId, currentRevenue) {
   const [previousRevenue, setPreviousRevenue] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
     if (!previousFilter) {
@@ -27,7 +28,7 @@ export function useRevenuePeriodComparison(filter, branchId, currentRevenue) {
       return;
     }
 
-    let cancelled = false;
+    const currentSeq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     setPreviousRevenue(null);
@@ -35,7 +36,9 @@ export function useRevenuePeriodComparison(filter, branchId, currentRevenue) {
     const qs = buildQS({ ...previousFilter, branchId });
     request(`admin/dashboard${qs}`, "get")
       .then((res) => {
-        if (cancelled) return;
+        if (currentSeq !== requestSeqRef.current) {
+          return;
+        }
         if (res?.success) {
           setPreviousRevenue(res.data?.statistics?.total_revenue ?? 0);
         } else {
@@ -44,18 +47,18 @@ export function useRevenuePeriodComparison(filter, branchId, currentRevenue) {
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setPreviousRevenue(null);
-          setError("Comparison unavailable");
+        if (currentSeq !== requestSeqRef.current) {
+          return;
         }
+        setPreviousRevenue(null);
+        setError("Comparison unavailable");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (currentSeq !== requestSeqRef.current) {
+          return;
+        }
+        setLoading(false);
       });
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     previousFilter?.date,
     previousFilter?.month,

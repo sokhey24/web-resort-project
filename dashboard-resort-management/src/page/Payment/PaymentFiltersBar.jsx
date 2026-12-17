@@ -2,7 +2,7 @@ import { Button, Select } from "antd";
 import { FaDollarSign, FaClock, FaMoneyBillWave } from "react-icons/fa";
 import { MdSearch } from "react-icons/md";
 import { DateFilter } from "../FilterData/Filter_data";
-import { PAY_STATUSES, PAY_METHODS, fmtAmt } from "./paymentHelpers";
+import { PAY_STATUSES, PAY_STATUS, PAY_METHODS, fmtAmt } from "./paymentHelpers";
 
 function StatCard({ title, value, icon, color, dark, loading }) {
   return (
@@ -40,6 +40,8 @@ export default function PaymentFiltersBar({
   searchInput,
   onSearchInputChange,
   searchPlaceholder,
+  reconciliationQueueActive = false,
+  onReconciliationQueueToggle,
 }) {
   const card = dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]";
   const cardHdr = dark ? "border-gray-700" : "border-[#D9E2EC]";
@@ -59,6 +61,37 @@ export default function PaymentFiltersBar({
         <StatCard title="Total Refunded" value={fmtAmt(stats.refunded)} icon={<FaMoneyBillWave />} color="#ff4d4f" dark={dark} loading={loading} />
       </div>
       <DateFilter filter={filter} onChange={onFilterChange} dark={dark} />
+
+      {typeof onReconciliationQueueToggle === "function" && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={onReconciliationQueueToggle}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors border ${
+              reconciliationQueueActive
+                ? "bg-amber-500 text-white border-amber-600 shadow-sm"
+                : dark
+                  ? "bg-gray-800 text-amber-300 border-amber-700 hover:bg-gray-700"
+                  : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+            }`}
+          >
+            Needs Reconciliation
+            <span
+              className={`min-w-[1.5rem] px-1.5 py-0.5 rounded-full text-xs font-bold tabular-nums ${
+                reconciliationQueueActive
+                  ? "bg-white/20 text-white"
+                  : "bg-amber-500 text-white"
+              }`}
+            >
+              {loading ? "…" : (stats.reconciliation_count ?? 0)}
+            </span>
+          </Button>
+          <span className={`text-xs ${dark ? "text-gray-500" : "text-[#829AB1]"}`}>
+            Late Bakong captures and flagged payments · ត្រូវផ្ទៀងផ្ទាត់
+          </span>
+        </div>
+      )}
+
       <div className={`rounded-xl shadow-sm border overflow-hidden ${card}`}>
         <div className={`px-6 py-4 border-b flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${cardHdr}`}>
           <div className="flex items-center gap-2">
@@ -92,7 +125,11 @@ export default function PaymentFiltersBar({
                     statusFilter === s ? filterAct : filterBtn
                   }`}
                 >
-                  {s === "all" ? "All" : s.replace(/\b\w/g, (c) => c.toUpperCase())}
+                  {s === "all"
+                    ? "All"
+                    : s === PAY_STATUS.RECONCILIATION_NEEDED
+                      ? "Reconciliation"
+                      : s.replace(/\b\w/g, (c) => c.toUpperCase())}
                 </Button>
               ))}
             </div>

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGuestReviews } from '../../hooks/useGuestReviews.js';
 import { GuestReviewCard } from '../reviews/GuestReviewCard.jsx';
-import { GuestReviewCardSkeleton } from '../ui/Skeleton.jsx';
+import { CompactReviewCardSkeleton } from '../ui/Skeleton.jsx';
 import { StarRatingDisplay, StarRatingInput } from '../reviews/StarRating.jsx';
 import { Button } from '../ui/Button.jsx';
 import { EmptyState } from '../ui/EmptyState.jsx';
@@ -11,6 +11,8 @@ import { submitGuestReview } from '../../services/api/reviewsApi.js';
 import { fetchMyBookings } from '../../services/api/bookingApi.js';
 import { getApiErrorMessage, getValidationFieldErrors } from '../../services/api/errors.js';
 import { mapBookingFromApi } from '../../util/mapBooking.js';
+import { useReviewPolicy } from '../../hooks/useReviewPolicy.js';
+import { CatalogListLoadingPanel } from '../common/CatalogListLoading.jsx';
 
 function roomOptionLabel(room) {
   const type = room.room_type_name || room.roomTypeName || 'Room';
@@ -19,6 +21,7 @@ function roomOptionLabel(room) {
 }
 
 export function DiningReviewsSection({ t, language, user }) {
+  const { isRoomAutoPublish } = useReviewPolicy();
   const {
     reviews,
     summary,
@@ -37,6 +40,7 @@ export function DiningReviewsSection({ t, language, user }) {
   const [formError, setFormError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [submitSuccessPublished, setSubmitSuccessPublished] = useState(false);
 
   useEffect(() => {
     if (!user) {
@@ -90,6 +94,7 @@ export function DiningReviewsSection({ t, language, user }) {
     setFormError('');
     setFieldErrors({});
     setSubmitSuccess(false);
+    setSubmitSuccessPublished(false);
 
     if (!user) return;
     if (!roomId) {
@@ -107,13 +112,16 @@ export function DiningReviewsSection({ t, language, user }) {
 
     setSubmitting(true);
     try {
-      await submitGuestReview({
+      const created = await submitGuestReview({
         room_id: Number(roomId),
         rating,
         title: title.trim() || undefined,
         comment: comment.trim(),
       });
+      const published =
+        created?.status === 'approved' || (created?.status == null && isRoomAutoPublish);
       setSubmitSuccess(true);
+      setSubmitSuccessPublished(published);
       setRating(0);
       setTitle('');
       setComment('');
@@ -156,10 +164,11 @@ export function DiningReviewsSection({ t, language, user }) {
         )}
 
         {loading && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-12">
-            {[1, 2].map((key) => (
-              <GuestReviewCardSkeleton key={key} />
-            ))}
+          <div className="mb-12">
+            <CatalogListLoadingPanel
+              message={t('common.loadingGuestReviews')}
+              className="min-h-[min(36vh,18rem)]"
+            />
           </div>
         )}
 
@@ -184,17 +193,18 @@ export function DiningReviewsSection({ t, language, user }) {
         )}
 
         {!loading && displayReviews.length > 0 && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-14">
+          <ul className="mb-14 grid list-none grid-cols-1 items-stretch gap-6 p-0 m-0 lg:grid-cols-2">
             {displayReviews.map((review) => (
-              <GuestReviewCard
-                key={review.id}
-                review={review}
-                language={language}
-                verifiedLabel={t('home.verifiedGuest', 'Verified Guest')}
-                variant="room"
-              />
+              <li key={review.id} className="flex h-full min-h-0">
+                <GuestReviewCard
+                  review={review}
+                  language={language}
+                  verifiedLabel={t('home.verifiedGuest', 'Verified Guest')}
+                  variant="room"
+                />
+              </li>
             ))}
-          </div>
+          </ul>
         )}
 
         <div className="max-w-xl mx-auto bg-surface border border-border rounded-[var(--radius-card)] p-6 sm:p-8 shadow-sm">
@@ -202,10 +212,15 @@ export function DiningReviewsSection({ t, language, user }) {
             {t('dining.reviewFormTitle', 'Share Your Experience')}
           </h3>
           <p className="text-xs text-muted mb-6 font-light">
-            {t(
-              'dining.reviewFormHint',
-              'Reviews require a signed-in account and an eligible completed stay. New submissions are moderated before publication.'
-            )}
+            {isRoomAutoPublish
+              ? t(
+                  'dining.reviewFormHintAuto',
+                  'Sign in with an eligible completed stay. Your review appears in this section immediately after you submit.'
+                )
+              : t(
+                  'dining.reviewFormHint',
+                  'Reviews require a signed-in account and an eligible completed stay. New submissions are moderated before publication.'
+                )}
           </p>
 
           {!user && (
@@ -238,7 +253,12 @@ export function DiningReviewsSection({ t, language, user }) {
             <form onSubmit={handleSubmitReview} className="space-y-4">
               {submitSuccess && (
                 <p className="text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-[var(--radius-input)] p-3">
-                  {t('home.reviewSubmitted', 'Thank you for your review. It has been submitted and is awaiting approval.')}
+                  {submitSuccessPublished
+                    ? t('home.reviewPublished', 'Thank you! Your review is now published.')
+                    : t(
+                        'home.reviewSubmitted',
+                        'Thank you for your review. It has been submitted and is awaiting approval.'
+                      )}
                 </p>
               )}
               {formError && (

@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\RoomImage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
+use App\Support\MediaDisk;
+use Throwable;
 
 class RoomImageController extends Controller
 {
@@ -41,21 +43,39 @@ class RoomImageController extends Controller
             'is_primary' => 'sometimes|boolean',
         ]);
 
-        $path = $request->file('image')->store('rooms', 'public');
+        // Upload first. Nothing in the database changes unless R2 accepted the object,
+        // so a timeout never demotes the current primary image or leaves a dead row.
+        try {
+            $path = $request->file('image')->store('rooms', MediaDisk::DISK);
+        } catch (Throwable $e) {
+            report($e);
+            $path = false;
+        }
+
+        if (! $path) {
+            return response()->json([
+                'message' => 'Image storage is temporarily unavailable. The image was not saved; please retry.',
+            ], 503);
+        }
+
         $makePrimary = $request->boolean('is_primary')
             || ! RoomImage::where('room_id', $data['room_id'])->exists();
 
-        if ($makePrimary) {
-            RoomImage::where('room_id', $data['room_id'])->update(['is_primary' => false]);
-        }
+        $image = DB::transaction(function () use ($data, $path, $makePrimary) {
+            if ($makePrimary) {
+                RoomImage::where('room_id', $data['room_id'])->update(['is_primary' => false]);
+            }
 
-        $image = RoomImage::create([
-            'room_id' => $data['room_id'],
-            'image_path' => $path,
-            'is_primary' => $makePrimary,
-        ]);
+            return RoomImage::create([
+                'room_id' => $data['room_id'],
+                'image_path' => $path,
+                'is_primary' => $makePrimary,
+            ]);
+        });
 
-        return response()->json(['data' => $image], 201);
+        // `url` is the absolute public R2 URL (CLOUDFLARE_R2_PUBLIC_URL + object key),
+        // so Solara can render it straight from the CDN without another lookup.
+        return response()->json(['data' => $image->fresh()], 201);
     }
 
     public function update(Request $request, RoomImage $roomImage): JsonResponse
@@ -81,7 +101,7 @@ class RoomImageController extends Controller
     {
         $roomId = $roomImage->room_id;
         if ($roomImage->image_path) {
-            Storage::disk('public')->delete($roomImage->image_path);
+            MediaDisk::delete($roomImage->image_path);
         }
         $roomImage->delete();
         $this->ensurePrimary($roomId);

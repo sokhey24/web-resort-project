@@ -6,6 +6,7 @@ use App\Mail\StaffBookingAlertMail;
 use App\Models\Booking;
 use App\Models\Payment;
 use App\Services\DomainTaskGate;
+use App\Services\NotificationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -22,7 +23,7 @@ class NotifyStaffBookingPaidJob implements ShouldQueue
         public readonly int $paymentId,
     ) {}
 
-    public function handle(DomainTaskGate $gate): void
+    public function handle(DomainTaskGate $gate, NotificationService $notifications): void
     {
         if (! $gate->claim("staff_booking_paid:{$this->paymentId}")) {
             return;
@@ -36,6 +37,10 @@ class NotifyStaffBookingPaidJob implements ShouldQueue
 
         $inbox = (string) config('services.resort.staff_inbox');
         if ($inbox === '') {
+            return;
+        }
+
+        if (! $notifications->staffInboxAcceptsEmail($inbox, 'bookings')) {
             return;
         }
 

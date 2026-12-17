@@ -155,7 +155,7 @@ class ReportService
             ->whereDate('payments.paid_at', '<=', $filters['date_to'])
             ->sum('payments.paid_amount');
         $refundedInPeriod = (clone $paymentBase)
-            ->where('payments.status', 'refunded')
+            ->whereIn('payments.status', ['paid', 'refunded'])
             ->whereDate('payments.refunded_at', '>=', $filters['date_from'])
             ->whereDate('payments.refunded_at', '<=', $filters['date_to'])
             ->sum('payments.refund_amount');
@@ -376,6 +376,33 @@ class ReportService
     }
 
     /**
+     * Booking rows for report export (scoped, date range, optional search).
+     *
+     * @param  array<string, mixed>  $filters
+     * @return \Illuminate\Database\Eloquent\Collection<int, Booking>
+     */
+    public function bookingsForExport(array $filters, ?User $user, ?string $search = null, int $limit = 5000)
+    {
+        $filters = $this->normalizeFilters($filters);
+        $query = $this->applyBookingDateRange($this->scopedBookingsQuery($filters, $user), $filters);
+
+        if (filled($search)) {
+            $like = '%'.addcslashes($search, '%_\\').'%';
+            $query->where(function ($q) use ($like) {
+                $q->where('bookings.booking_code', 'like', $like)
+                    ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like)->orWhere('email', 'like', $like))
+                    ->orWhereHas('guest', fn ($g) => $g->where('name', 'like', $like)->orWhere('email', 'like', $like));
+            });
+        }
+
+        return $query
+            ->with(['resort', 'branch', 'guest', 'user', 'rooms.roomType', 'payments'])
+            ->orderByDesc('bookings.created_at')
+            ->limit($limit)
+            ->get();
+    }
+
+    /**
      * @param  array<string, mixed>  $filters
      * @return array<string, mixed>
      */
@@ -457,8 +484,9 @@ class ReportService
     protected function scopedBookingsQuery(array $filters, ?User $user)
     {
         $query = Booking::query();
-        $this->resortAccess->applyResortColumnScope($query, $user, 'resort_id', $filters['resort_id'] ?? null);
-        $this->branchAccess->applyBookingBranchScope($query, $user, $filters['branch_id'] ?? null);
+        $this->resortAccess->applyResortColumnScope($query, $user, 'bookings.resort_id', $filters['resort_id'] ?? null);
+        $branchFilter = ! empty($filters['branch_id']) ? (int) $filters['branch_id'] : null;
+        $this->branchAccess->applyBranchScope($query, $user, 'bookings.branch_id', $branchFilter);
 
         return $query;
     }
@@ -467,8 +495,8 @@ class ReportService
     protected function scopedRoomsQuery(array $filters, ?User $user)
     {
         $query = Room::query();
-        $this->resortAccess->applyResortColumnScope($query, $user, 'resort_id', $filters['resort_id'] ?? null);
-        $this->branchAccess->applyBranchColumnScope($query, $user, 'branch_id', $filters['branch_id'] ?? null);
+        $this->resortAccess->applyResortColumnScope($query, $user, 'rooms.resort_id', $filters['resort_id'] ?? null);
+        $this->branchAccess->applyBranchColumnScope($query, $user, 'rooms.branch_id', $filters['branch_id'] ?? null);
 
         return $query;
     }
@@ -583,7 +611,7 @@ class ReportService
         }
 
         $base = $this->scopedBookingsQuery($filters, $user)
-            ->whereIn('bookings.status', Booking::BLOCKING_STATUSES);
+            ->availabilityBlocking();
 
         $result = [];
         foreach ($dates as $date) {
@@ -620,7 +648,7 @@ class ReportService
         $to = Carbon::parse($filters['date_to'])->startOfDay();
 
         $stayRows = $this->scopedBookingsQuery($filters, $user)
-            ->whereIn('bookings.status', Booking::BLOCKING_STATUSES)
+            ->availabilityBlocking()
             ->whereDate('bookings.check_in', '<=', $to->toDateString())
             ->whereDate('bookings.check_out', '>', $from->toDateString())
             ->join('booking_rooms', 'booking_rooms.booking_id', '=', 'bookings.id')

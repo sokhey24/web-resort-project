@@ -3,6 +3,7 @@ import {
   discountedPrice,
   formatMoney,
   formatPercent,
+  resolveRoomPrice,
   roomPageSubTextClass,
   roomPageTitleClass,
   roomDiscountChipClass,
@@ -14,18 +15,19 @@ import {
  * Presentational only. Kept in its own module so both RoomFeature and
  * RoomStatus can use it without an import cycle between them.
  */
-export function PriceWithDiscount({ price, percent, dark, className = "", suffix = "" }) {
+export function PriceWithDiscount({ price, room, percent, dark, className = "", suffix = "" }) {
+  const effectiveBasePrice = room != null ? resolveRoomPrice(room) : Number(price) || 0;
   const pct = clampPercent(percent);
-  const net = discountedPrice(price, pct);
+  const net = discountedPrice(effectiveBasePrice, pct);
   const muted = roomPageSubTextClass(dark);
 
   if (pct <= 0) {
-    return <span className={className}>{formatMoney(price)}{suffix}</span>;
+    return <span className={className}>{formatMoney(effectiveBasePrice)}{suffix}</span>;
   }
 
   return (
     <span className={`inline-flex items-center gap-1.5 flex-wrap ${className}`}>
-      <span className={`line-through font-normal ${muted}`}>{formatMoney(price)}</span>
+      <span className={`line-through font-normal ${muted}`}>{formatMoney(effectiveBasePrice)}</span>
       <span className={roomDiscountChipClass()}>
         {formatPercent(pct)}% OFF
       </span>
@@ -38,9 +40,10 @@ export function PriceWithDiscount({ price, percent, dark, className = "", suffix
  * Live preview under a discount input. Labelled as a preview because the API
  * recalculates every booking figure server-side.
  */
-export function DiscountPreview({ price, percent, dark, label = "Discounted price" }) {
+export function DiscountPreview({ price, room, percent, dark, label = "Discounted price" }) {
+  const effectiveBasePrice = room != null ? resolveRoomPrice(room) : Number(price) || 0;
   const pct = clampPercent(percent);
-  const net = discountedPrice(price, pct);
+  const net = discountedPrice(effectiveBasePrice, pct);
   const box = dark ? "bg-gray-700/50 border-gray-600" : "bg-brand-surface-light border-brand-border-light";
   const muted = roomPageSubTextClass(dark);
   const body = roomPageTitleClass(dark);
@@ -49,7 +52,7 @@ export function DiscountPreview({ price, percent, dark, label = "Discounted pric
     <div className={`rounded-lg border px-3 py-2 ${box}`}>
       <div className="flex items-center justify-between text-xs">
         <span className={muted}>Price</span>
-        <span className={body}>{formatMoney(price)}</span>
+        <span className={body}>{formatMoney(effectiveBasePrice)}</span>
       </div>
       <div className="flex items-center justify-between text-xs mt-1">
         <span className={muted}>Discount</span>

@@ -90,7 +90,7 @@ class SocialAuthController extends Controller
                 $this->guestProfiles->syncFromUser($user);
             }
             $this->profileService->recordLogin($user);
-            $token = $user->createToken('oauth_' . $provider)->plainTextToken;
+            $token = $user->issueAccessToken('oauth_' . $provider)->plainTextToken;
             $base = rtrim((string) config('app.guest_web_url'), '/');
             $query = $next !== 'account.html' ? '?next=' . rawurlencode($next) : '';
             $fragment = http_build_query(['access_token' => $token], '', '&', PHP_QUERY_RFC3986);

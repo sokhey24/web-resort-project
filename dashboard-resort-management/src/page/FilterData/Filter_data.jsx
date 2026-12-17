@@ -22,7 +22,9 @@ export function buildQS(f) {
   if (f.date)  p.set("date",  f.date);
   if (f.month) p.set("month", f.month);
   if (f.year)  p.set("year",  f.year);
-  if (f.branchId) p.set("branch_id", String(f.branchId));
+  if (f.branchId && String(f.branchId) !== "all") {
+    p.set("branch_id", String(f.branchId));
+  }
   const s = p.toString();
   return s ? `?${s}` : "";
 }

@@ -25,6 +25,7 @@ export function useGuestReviews(params = { status: 'approved', per_page: 6 }, op
     reviews: query.data?.rows ?? [],
     meta: query.data?.meta ?? null,
     summary: query.data?.summary ?? null,
+    pagination: query.data?.pagination ?? null,
     loading: query.isLoading,
     isFetching: query.isFetching,
     error: query.isError ? getApiErrorMessage(query.error) : null,

@@ -33,7 +33,7 @@ export function useCatalogData({ autoFetch = true } = {}) {
     refreshBranches: () => store().refreshBranches(),
     refreshRoomTypes: () => store().refreshRoomTypes(),
     refreshFacilities: () => store().refreshFacilities(),
-    invalidateCatalog: () => store().invalidate(),
+    invalidateCatalog: () => store().invalidateCatalog(),
   };
 }
 

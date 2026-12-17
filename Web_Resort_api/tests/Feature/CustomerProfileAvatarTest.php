@@ -28,7 +28,7 @@ class CustomerProfileAvatarTest extends TestCase
 
     public function test_customer_can_upload_profile_avatar_and_persist_to_users_table(): void
     {
-        Storage::fake('public');
+        Storage::fake('r2');
 
         $user = $this->customer();
         Sanctum::actingAs($user);
@@ -45,7 +45,7 @@ class CustomerProfileAvatarTest extends TestCase
 
         $user->refresh();
         $this->assertSame($profile['profile_image'], $user->profile_image);
-        Storage::disk('public')->assertExists($user->profile_image);
+        Storage::disk('r2')->assertExists($user->profile_image);
 
         $me = $this->getJson('/api/auth/me')->assertOk()->json('user');
         $this->assertSame($user->profile_image, $me['profile_image']);
@@ -54,7 +54,7 @@ class CustomerProfileAvatarTest extends TestCase
 
     public function test_customer_can_delete_profile_avatar(): void
     {
-        Storage::fake('public');
+        Storage::fake('r2');
 
         $user = $this->customer();
         Sanctum::actingAs($user);
@@ -79,7 +79,7 @@ class CustomerProfileAvatarTest extends TestCase
 
     public function test_profile_get_returns_same_image_fields_as_auth_me(): void
     {
-        Storage::fake('public');
+        Storage::fake('r2');
 
         $user = $this->customer();
         Sanctum::actingAs($user);

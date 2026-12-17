@@ -8,8 +8,8 @@ use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use App\Support\MediaDisk;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 class BranchService
 {
@@ -18,6 +18,16 @@ class BranchService
     public function paginateForCustomer(array $filters): LengthAwarePaginator
     {
         $filters['status'] = 'active';
+
+        $advanced = ! empty($filters['max_price'])
+            || ! empty($filters['min_price'])
+            || ! empty($filters['min_rating'])
+            || ! empty($filters['sanctuary_type'])
+            || (isset($filters['sort_by']) && $filters['sort_by'] !== 'recommended');
+
+        if ($advanced) {
+            return $this->paginateCatalogWithGuestFilters($filters);
+        }
 
         return $this->paginateCatalog($filters, null);
     }
@@ -40,7 +50,11 @@ class BranchService
 
         $query = Branch::query()
             ->with(['resort.facilities'])
-            ->withCount(['rooms as rooms_count']);
+            ->withCount('rooms')
+            ->withCount([
+                'foodCategories as active_food_categories_count' => fn ($q) => $q->where('status', 'active'),
+                'restaurants as active_restaurants_count' => fn ($q) => $q->where('status', 'active'),
+            ]);
 
         if ($branchIdScope !== null) {
             $query->whereIn('id', $branchIdScope);
@@ -75,7 +89,7 @@ class BranchService
             $query->where('id', (int) $filters['branch_id']);
         }
 
-        $query->orderBy('name');
+        $query->orderBy('display_order')->orderBy('name');
 
         $paginator = $query->paginate($perPage);
         $paginator->setCollection($this->attachCatalogMetrics($paginator->getCollection()));
@@ -83,9 +97,142 @@ class BranchService
         return $paginator;
     }
 
+    protected function paginateCatalogWithGuestFilters(array $filters): LengthAwarePaginator
+    {
+        $perPage = min(50, max(1, (int) ($filters['per_page'] ?? 12)));
+        $page = max(1, (int) ($filters['page'] ?? 1));
+
+        unset($filters['per_page'], $filters['page']);
+        $basePaginator = $this->paginateCatalog(array_merge($filters, [
+            'per_page' => 500,
+            'page' => 1,
+        ]), null);
+
+        // paginateCatalog() already runs attachCatalogMetrics() — collection items are arrays.
+        $rows = $basePaginator->getCollection();
+
+        $rows = $this->filterGuestCatalogBranches($rows, $filters);
+        $rows = $this->sortGuestCatalogBranches($rows, $filters);
+
+        $total = $rows->count();
+        $slice = $rows->forPage($page, $perPage)->values();
+
+        return new \Illuminate\Pagination\LengthAwarePaginator(
+            $slice,
+            $total,
+            $perPage,
+            $page,
+            ['path' => request()->url(), 'query' => request()->query()]
+        );
+    }
+
+    protected function filterGuestCatalogBranches(Collection $branches, array $filters): Collection
+    {
+        return $branches->filter(function ($row) use ($filters) {
+            $priceFrom = (float) (is_array($row) ? ($row['price_from'] ?? 0) : ($row->price_from ?? 0));
+            $rating = (float) (is_array($row) ? ($row['rating'] ?? 0) : ($row->rating ?? 0));
+
+            if (! empty($filters['max_price']) && $priceFrom > (float) $filters['max_price']) {
+                return false;
+            }
+            if (! empty($filters['min_price']) && $priceFrom < (float) $filters['min_price']) {
+                return false;
+            }
+            if (! empty($filters['min_rating']) && $rating < (float) $filters['min_rating']) {
+                return false;
+            }
+            if (! empty($filters['sanctuary_type'])) {
+                $resolved = $this->resolveSanctuaryTypeFromRow(is_array($row) ? $row : $row->toArray());
+                $typeId = $this->normalizeSanctuaryTypeId((string) $filters['sanctuary_type']);
+                if ($typeId !== '' && $resolved !== $typeId) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->values();
+    }
+
+    protected function sortGuestCatalogBranches(Collection $branches, array $filters): Collection
+    {
+        $sortBy = $filters['sort_by'] ?? 'recommended';
+        $order = strtolower((string) ($filters['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+
+        $sorted = $branches->sort(function ($a, $b) use ($sortBy, $order) {
+            $am = is_array($a) ? $a : $a->toArray();
+            $bm = is_array($b) ? $b : $b->toArray();
+            $cmp = 0;
+
+            if ($sortBy === 'price') {
+                $cmp = ((float) ($am['price_from'] ?? 0)) <=> ((float) ($bm['price_from'] ?? 0));
+            } elseif ($sortBy === 'rating') {
+                $cmp = ((float) ($am['rating'] ?? 0)) <=> ((float) ($bm['rating'] ?? 0));
+            } else {
+                $cmp = ((int) ($bm['review_count'] ?? 0)) <=> ((int) ($am['review_count'] ?? 0));
+            }
+
+            return $order === 'asc' ? $cmp : -$cmp;
+        });
+
+        return $sorted->values();
+    }
+
+    protected function normalizeSanctuaryTypeId(string $raw): string
+    {
+        $key = strtolower(trim($raw));
+        $aliases = [
+            'island' => 'island-beach',
+            'eco' => 'eco-wellness',
+            'wellness' => 'eco-wellness',
+            'riverside' => 'riverside-heritage',
+            'heritage' => 'riverside-heritage',
+        ];
+
+        return $aliases[$key] ?? $key;
+    }
+
+    protected function resolveSanctuaryTypeFromRow(array $row): string
+    {
+        $group = strtolower(trim((string) ($row['region_group'] ?? '')));
+        if ($group === 'coastal') {
+            return 'island-beach';
+        }
+        if ($group === 'highland') {
+            return 'eco-wellness';
+        }
+        if ($group === 'cultural' || $group === 'riverside') {
+            return 'riverside-heritage';
+        }
+
+        $text = strtolower(implode(' ', array_filter([
+            $row['city'] ?? '',
+            $row['address'] ?? '',
+            $row['name'] ?? '',
+            $row['description'] ?? '',
+            $row['tagline'] ?? '',
+        ])));
+
+        if (preg_match('/rong|sihanouk|island|beach|coast|shore|\bkep\b/', $text)) {
+            return 'island-beach';
+        }
+        if (preg_match('/bokor|mountain|wellness|eco|forest|jungle|mindful|sky|sanctuary/', $text)) {
+            return 'eco-wellness';
+        }
+        if (preg_match('/kampot|siem|angkor|heritage|riverside|mekong|phnom penh|temple/', $text)) {
+            return 'riverside-heritage';
+        }
+
+        return '';
+    }
+
     protected function attachCatalogMetrics(Collection $branches): Collection
     {
         if ($branches->isEmpty()) {
+            return $branches;
+        }
+
+        // Rows are already catalogue arrays after paginateCatalog() — skip re-enrichment.
+        if (is_array($branches->first())) {
             return $branches;
         }
 
@@ -159,21 +306,55 @@ class BranchService
     {
         $row = $branch->toArray();
         $row['cover_image_url'] = $branch->cover_image
-            ? Storage::disk('public')->url($branch->cover_image)
+            ? MediaDisk::url($branch->cover_image)
             : null;
+        $row['background_image_url'] = $branch->background_image
+            ? MediaDisk::url($branch->background_image)
+            : null;
+        $row['hero_video_url'] = $branch->hero_video_url
+            ?: ($branch->hero_video_path
+                ? MediaDisk::url($branch->hero_video_path)
+                : null);
+        $row['hero_media_type'] = $branch->hero_media_type ?? 'image';
+        $galleryPaths = is_array($branch->gallery_images) ? $branch->gallery_images : [];
+        $row['gallery_image_urls'] = collect($galleryPaths)
+            ->map(fn ($path) => $path ? MediaDisk::url($path) : null)
+            ->filter()
+            ->values()
+            ->all();
         $row['brand'] = $branch->resort ? [
             'id' => $branch->resort->id,
             'name' => $branch->resort->name,
             'brand_name' => $branch->resort->brand_name ?? $branch->resort->name,
             'central_phone' => $branch->resort->central_phone ?? $branch->resort->phone,
             'central_email' => $branch->resort->central_email ?? $branch->resort->email,
-            'logo_url' => $branch->resort->logo ? Storage::disk('public')->url($branch->resort->logo) : null,
+            'logo_url' => $branch->resort->logo ? MediaDisk::url($branch->resort->logo) : null,
             'terms_and_conditions' => $branch->resort->terms_and_conditions,
         ] : null;
         $row['facilities'] = $branch->resort?->facilities?->toArray() ?? [];
         $row['amenities'] = $this->resolveBranchAmenities($branch);
 
-        return array_merge($row, $metrics);
+        return array_merge($row, $metrics, $this->diningFields($branch));
+    }
+
+    /**
+     * @return array{has_dining: bool, dining_count: int}
+     */
+    protected function diningFields(Branch $branch): array
+    {
+        if (isset($branch->active_food_categories_count)) {
+            return [
+                'has_dining' => (int) $branch->active_food_categories_count > 0
+                    || (int) ($branch->active_restaurants_count ?? 0) > 0,
+                'dining_count' => (int) $branch->active_food_categories_count,
+            ];
+        }
+
+        return [
+            'has_dining' => $branch->foodCategories()->where('status', 'active')->exists()
+                || $branch->restaurants()->where('status', 'active')->exists(),
+            'dining_count' => $branch->foodCategories()->where('status', 'active')->count(),
+        ];
     }
 
     /**
@@ -205,6 +386,10 @@ class BranchService
     public function formatBranchDetail(Branch $branch): array
     {
         $branch->loadMissing(['resort.facilities', 'rooms.roomType', 'rooms.images', 'roomTypes']);
+        $branch->loadCount([
+            'foodCategories as active_food_categories_count' => fn ($q) => $q->where('status', 'active'),
+            'restaurants as active_restaurants_count' => fn ($q) => $q->where('status', 'active'),
+        ]);
 
         $rooms = $branch->rooms;
         $availableRooms = $rooms->where('status', 'available');

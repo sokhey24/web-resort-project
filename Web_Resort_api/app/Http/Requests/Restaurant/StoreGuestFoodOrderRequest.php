@@ -18,11 +18,12 @@ class StoreGuestFoodOrderRequest extends FormRequest
             'client_request_id' => 'nullable|string|max:64',
             'fulfillment_type' => ['required', Rule::in(['dine_in', 'room_delivery'])],
             'booking_id' => 'required_if:fulfillment_type,room_delivery|nullable|integer|exists:bookings,id',
-            'payment_method' => ['required', Rule::in(['cash', 'khqr', 'charge_to_room'])],
+            'payment_method' => ['required', Rule::in(['cash', 'khqr', 'card', 'charge_to_room'])],
             'note' => 'nullable|string|max:1000',
             'items' => 'required|array|min:1|max:50',
             'items.*.menu_item_id' => 'required|integer|exists:menu_items,id',
             'items.*.quantity' => 'required|integer|min:1|max:99',
+            'coupon_code' => 'nullable|string|max:50',
         ];
     }
 

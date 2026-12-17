@@ -120,8 +120,26 @@ class AuthorizationRegressionTest extends TestCase
         ]);
 
         Sanctum::actingAs($owner);
-        $this->putJson('/api/customer/payments/'.$payment->id, ['status' => 'paid'])->assertForbidden();
-        $this->deleteJson('/api/customer/payments/'.$payment->id)->assertForbidden();
+        $this->putJson('/api/customer/payments/'.$payment->id, ['status' => 'paid'])->assertStatus(405);
+        $this->deleteJson('/api/customer/payments/'.$payment->id)->assertStatus(405);
+        $this->assertSame('pending', $payment->fresh()->status);
+    }
+
+    public function test_guest_cannot_create_payment_directly(): void
+    {
+        $resort = Resort::create(['name' => 'Solara', 'slug' => 'solara-nocreate', 'address' => 'A', 'city' => 'B']);
+        $branch = Branch::create(['resort_id' => $resort->id, 'name' => 'Main', 'address' => 'A', 'status' => 'active']);
+        $owner = $this->guestUser('nocreate-owner@example.com');
+        $booking = $this->bookingFor($owner, $resort, $branch);
+
+        Sanctum::actingAs($owner);
+        $this->postJson('/api/customer/payments', [
+            'booking_id' => $booking->id,
+            'payment_method' => 'cash',
+            'status' => 'paid',
+        ])->assertStatus(405);
+
+        $this->assertSame(0, Payment::where('booking_id', $booking->id)->count());
     }
 
     public function test_guest_cannot_view_another_guests_food_order(): void
@@ -152,6 +170,52 @@ class AuthorizationRegressionTest extends TestCase
 
         Sanctum::actingAs($intruder);
         $this->getJson('/api/customer/food-orders/'.$order->id)->assertForbidden();
+    }
+
+    public function test_guest_food_orders_index_returns_only_own_orders(): void
+    {
+        $resort = Resort::create(['name' => 'Solara', 'slug' => 'solara-food-list', 'address' => 'A', 'city' => 'B']);
+        $branch = Branch::create(['resort_id' => $resort->id, 'name' => 'Dining', 'address' => 'A', 'status' => 'active']);
+        $table = RestaurantTable::create([
+            'resort_id' => $resort->id,
+            'branch_id' => $branch->id,
+            'table_number' => 'T2',
+            'capacity' => 4,
+            'status' => 'available',
+        ]);
+
+        $owner = $this->guestUser('food-list-owner@example.com');
+        $intruder = $this->guestUser('food-list-intruder@example.com');
+
+        FoodOrder::create([
+            'user_id' => $owner->id,
+            'restaurant_table_id' => $table->id,
+            'branch_id' => $branch->id,
+            'order_code' => 'FO-OWNER-1',
+            'subtotal' => 20,
+            'tax' => 2,
+            'total' => 22,
+            'status' => 'pending',
+        ]);
+
+        FoodOrder::create([
+            'user_id' => $intruder->id,
+            'restaurant_table_id' => $table->id,
+            'branch_id' => $branch->id,
+            'order_code' => 'FO-INTRUDER-1',
+            'subtotal' => 10,
+            'tax' => 1,
+            'total' => 11,
+            'status' => 'pending',
+        ]);
+
+        Sanctum::actingAs($owner);
+        $response = $this->getJson('/api/customer/food-orders?branch_id='.$branch->id.'&status=pending');
+        $response->assertOk();
+        $payload = $response->json('data');
+        $this->assertIsArray($payload);
+        $this->assertCount(1, $payload);
+        $this->assertSame('FO-OWNER-1', $payload[0]['order_code'] ?? null);
     }
 
     public function test_staff_cannot_view_booking_outside_assigned_branch(): void

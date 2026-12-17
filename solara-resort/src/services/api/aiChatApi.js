@@ -1,6 +1,31 @@
 import axiosClient from './axiosClient.js';
-import config from '../../config/env.js';
+import { resolveApiBaseUrl } from '../../config/resolveBackendUrl.js';
 import { getAccessToken } from '../../store/authStore.js';
+import {
+  applyConciergeSseEvents,
+  extractSseEventsFromBuffer,
+} from '../../components/ai/parseConciergeSse.js';
+
+const viteEnv =
+  typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+
+function resolvedStreamUrl() {
+  const apiBase = resolveApiBaseUrl(viteEnv.VITE_API_URL).replace(/\/$/, '');
+  return `${apiBase}/customer/ai/chat/stream`;
+}
+
+function isAbortError(error, signal) {
+  return signal?.aborted || error?.name === 'AbortError';
+}
+
+function isFetchUnreachableError(error) {
+  return (
+    error instanceof TypeError &&
+    /failed to fetch|networkerror when attempting to fetch resource|load failed/i.test(
+      String(error?.message || ''),
+    )
+  );
+}
 
 /**
  * @param {{ messages: Array<{ role: 'user' | 'model', text: string }>, branchId?: number | null, language?: string, catalogContext?: string | null }} payload
@@ -14,25 +39,34 @@ export async function postAiChat({
   catalogContext = null,
   signal = null,
 }) {
-  const { data } = await axiosClient.post(
-    'customer/ai/chat',
-    {
-      messages,
-      branch_id: branchId,
-      branch_name: branchName,
-      language,
-      catalog_context: catalogContext,
-    },
-    signal ? { signal } : undefined,
-  );
-  return data;
+  try {
+    const { data } = await axiosClient.post(
+      'customer/ai/chat',
+      {
+        messages,
+        branch_id: branchId,
+        branch_name: branchName,
+        language,
+        catalog_context: catalogContext,
+      },
+      signal ? { signal } : undefined,
+    );
+    return data;
+  } catch (error) {
+    if (!error.response && error.request) {
+      const networkErr = new Error('AI chat network error');
+      networkErr.response = { status: undefined };
+      throw networkErr;
+    }
+    throw error;
+  }
 }
 
 /**
  * Stream SSE tokens from the secure concierge proxy.
  * @param {object} payload
  * @param {(chunk: string) => void} onChunk
- * @returns {Promise<string>} full assembled reply
+ * @returns {Promise<{ text: string, streamError: boolean }>}
  */
 export async function streamAiChat(
   { messages, branchId = null, branchName = null, language = 'en', catalogContext = null },
@@ -40,24 +74,47 @@ export async function streamAiChat(
   { signal = null } = {},
 ) {
   const token = getAccessToken();
-  const url = `${config.apiUrl}customer/ai/chat/stream`;
+  const streamUrl = resolvedStreamUrl();
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({
-      messages,
-      branch_id: branchId,
-      branch_name: branchName,
-      language,
-      catalog_context: catalogContext,
-    }),
-    signal,
-  });
+  if (viteEnv.DEV) {
+    console.debug('[Concierge Stream] Connecting to:', streamUrl);
+  }
+
+  let response;
+  try {
+    response = await fetch(streamUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        messages,
+        branch_id: branchId,
+        branch_name: branchName,
+        language,
+        catalog_context: catalogContext,
+      }),
+      signal,
+    });
+  } catch (error) {
+    if (isAbortError(error, signal)) {
+      throw error;
+    }
+    if (isFetchUnreachableError(error)) {
+      const unreachable = new Error('AI stream unreachable');
+      unreachable.name = 'ConciergeStreamUnreachable';
+      unreachable.response = { status: undefined };
+      unreachable.cause = error;
+      throw unreachable;
+    }
+    const networkErr = new Error('AI stream network error');
+    networkErr.response = { status: undefined };
+    networkErr.cause = error;
+    throw networkErr;
+  }
 
   if (!response.ok) {
     const err = new Error('AI stream failed');
@@ -73,45 +130,49 @@ export async function streamAiChat(
   const decoder = new TextDecoder();
   let buffer = '';
   let fullText = '';
+  let streamError = false;
 
   try {
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true });
+      const { events, rest } = extractSseEventsFromBuffer(buffer);
+      buffer = rest;
 
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary !== -1) {
-      const rawEvent = buffer.slice(0, boundary).trim();
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf('\n\n');
+      const applied = applyConciergeSseEvents(fullText, events);
+      fullText = applied.fullText;
+      if (applied.streamError) {
+        streamError = true;
+      }
 
-      if (!rawEvent.startsWith('data:')) continue;
-      const data = rawEvent.slice(5).trim();
-      if (data === '[DONE]') continue;
-
-      try {
-        const parsed = JSON.parse(data);
-        const piece = parsed?.text;
-        if (typeof piece === 'string' && piece) {
-          fullText += piece;
-          onChunk(fullText);
-        }
-      } catch {
-        // ignore malformed SSE frames
+      if (fullText) {
+        onChunk(fullText);
       }
     }
-  }
 
-  return fullText;
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const { events } = extractSseEventsFromBuffer(`${buffer}\n\n`);
+      const applied = applyConciergeSseEvents(fullText, events);
+      fullText = applied.fullText;
+      if (applied.streamError) {
+        streamError = true;
+      }
+      if (fullText) {
+        onChunk(fullText);
+      }
+    }
+
+    return { text: fullText, streamError };
   } catch (error) {
     try {
       await reader.cancel();
     } catch {
       // ignore
     }
-    if (signal?.aborted || error?.name === 'AbortError') {
+    if (isAbortError(error, signal)) {
       const aborted = new Error('Stream aborted');
       aborted.name = 'AbortError';
       throw aborted;

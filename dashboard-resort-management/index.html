@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/LogoResort.jpg" />
+    <link rel="icon" type="image/jpeg" href="/LogoResort.jpg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -11,6 +11,29 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        var api = "%VITE_API_URL%";
+        if (!api || api.indexOf("%") === 0) api = "http://localhost:8000/api";
+        api = api.replace(/\/$/, "");
+
+        fetch(api + "/settings/general", { headers: { Accept: "application/json" } })
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (body) {
+            if (!body) return;
+            var row = body.data || body;
+            var logo = typeof row.logo_url === "string" ? row.logo_url.trim() : "";
+            var name = typeof row.resort_name === "string" ? row.resort_name.trim() : "";
+            if (logo) {
+              document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]').forEach(function (link) {
+                link.href = logo;
+              });
+            }
+            if (name) document.title = name;
+          })
+          .catch(function () {});
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

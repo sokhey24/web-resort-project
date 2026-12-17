@@ -1,4 +1,15 @@
-import { Award, Clock, HeartHandshake, Leaf, Shield, Sparkles, Waves } from 'lucide-react';
+import {
+  Award,
+  Clock,
+  Compass,
+  Feather,
+  HeartHandshake,
+  Leaf,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Waves,
+} from 'lucide-react';
 import { resolveActivityImage } from './media.js';
 
 /**
@@ -51,12 +62,57 @@ export function withResolvedListImages(items, imageKey = 'image') {
   });
 }
 
+function withActivityPrice(items) {
+  return items.map((item) => {
+    const n = Number(item?.pricePerPerson ?? item?.price);
+    const price = Number.isFinite(n) && n >= 0 ? n : 0;
+    if (item.pricePerPerson === price && item.price === price) return item;
+    return { ...item, pricePerPerson: price, price };
+  });
+}
+
 export function selectMarketingLists(grouped) {
   return {
-    activities: withResolvedListImages(parseMarketingList(grouped, 'activities')),
+    activities: withActivityPrice(withResolvedListImages(parseMarketingList(grouped, 'activities'))),
     services: withResolvedListImages(parseMarketingList(grouped, 'services')),
     diningVenues: withResolvedListImages(parseMarketingList(grouped, 'dining'), 'image'),
     reviews: parseMarketingList(grouped, 'reviews'),
+  };
+}
+
+/** CMS brand mark: brand.logo, then footer.logo (navbar + footer share this). */
+export function resolveBrandLogo(grouped) {
+  return getCmsMediaUrl(grouped, 'brand', 'logo') || getCmsMediaUrl(grouped, 'footer', 'logo');
+}
+
+/** Navbar / footer wordmark — brand.name & brand.tagline (EN/KM), with i18n fallback. */
+export function resolveBrandWordmark(grouped, { t, language }) {
+  const name = cmsText(
+    grouped,
+    'brand',
+    'name',
+    'name_km',
+    language,
+    t('brand.name', 'SOLARA'),
+    t('brand.name', 'សូឡារ៉ា')
+  );
+  const tagline = cmsText(
+    grouped,
+    'brand',
+    'tagline',
+    'tagline_km',
+    language,
+    t('brand.tagline', 'Resort & Spa'),
+    t('brand.tagline', 'រមណីយដ្ឋាន & ស្ប៉ា')
+  );
+  const displayName = [name, tagline].filter(Boolean).join(' ').trim();
+  return {
+    name,
+    tagline,
+    displayName: displayName || t('brand.name', 'SOLARA'),
+    homeAriaLabel: displayName
+      ? `${displayName} ${t('nav.home', 'Home')}`
+      : t('nav.home', 'Home'),
   };
 }
 
@@ -154,7 +210,22 @@ export function resolvePromoContent(grouped, { t, language }) {
   };
 }
 
-const VALUE_ICONS = [Leaf, HeartHandshake, Award];
+const ABOUT_VALUE_FALLBACK_ICONS = [Leaf, HeartHandshake, Award];
+
+const ABOUT_VALUE_ICON_MAP = {
+  leaf: Leaf,
+  heart: HeartHandshake,
+  award: Award,
+  sparkles: Sparkles,
+  shield: ShieldCheck,
+  compass: Compass,
+  feather: Feather,
+};
+
+function resolveAboutValueIcon(grouped, slot) {
+  const iconKey = (getCmsScalar(grouped, 'about', `value${slot}_icon`) || '').toLowerCase().trim();
+  return ABOUT_VALUE_ICON_MAP[iconKey] || ABOUT_VALUE_FALLBACK_ICONS[slot - 1] || Award;
+}
 
 export function resolveAboutCoreValues(grouped, { t, language }) {
   const defaults = [
@@ -201,10 +272,14 @@ export function resolveAboutCoreValues(grouped, { t, language }) {
       language,
       defaults[n - 1]?.description
     );
-    const hasRow = getCmsScalar(grouped, 'about', `value${n}_title`) || getCmsScalar(grouped, 'about', `value${n}_desc`);
-    if (!hasRow) return { ...defaults[n - 1], fromCms: false };
+    const hasRow =
+      getCmsScalar(grouped, 'about', `value${n}_title`) ||
+      getCmsScalar(grouped, 'about', `value${n}_desc`) ||
+      getCmsScalar(grouped, 'about', `value${n}_icon`);
+    if (!hasRow) return { ...defaults[n - 1], id: n, fromCms: false };
     return {
-      icon: VALUE_ICONS[n - 1] || Award,
+      id: n,
+      icon: resolveAboutValueIcon(grouped, n),
       title,
       description,
       fromCms: true,
@@ -212,7 +287,9 @@ export function resolveAboutCoreValues(grouped, { t, language }) {
   });
 
   const anyCms = fromCms.some((v) => v.fromCms);
-  return anyCms ? fromCms.map(({ icon, title, description }) => ({ icon, title, description })) : defaults;
+  return anyCms
+    ? fromCms.map(({ id, icon, title, description }) => ({ id, icon, title, description }))
+    : defaults.map((item, index) => ({ ...item, id: index + 1 }));
 }
 
 export function resolveContactDetails(grouped, { t, language, siteContact }) {
@@ -298,7 +375,7 @@ export function resolveContactDetails(grouped, { t, language, siteContact }) {
       language,
       null
     ),
-    logoUrl: getCmsMediaUrl(grouped, 'footer', 'logo'),
+    logoUrl: resolveBrandLogo(grouped),
   };
 }
 
@@ -309,4 +386,107 @@ export function pickMarketingList(cmsItems, loading, fixture) {
   if (cmsItems?.length > 0) return cmsItems;
   if (loading) return fixture;
   return fixture;
+}
+
+const DINING_SPACE_LAYOUTS = new Set(['feature', 'wide', 'square', 'tall']);
+
+function normalizeDiningSpaceLayout(layout) {
+  const value = String(layout || '').toLowerCase();
+  return DINING_SPACE_LAYOUTS.has(value) ? value : 'square';
+}
+
+/**
+ * Bilingual copy + masonry gallery for Dining → Ambiance / The Space.
+ * Returns `photos: null` when CMS `dining/space_gallery` is empty or has no usable images.
+ */
+export function selectDiningSpaceContent(grouped, { t, language }) {
+  const eyebrow = cmsText(
+    grouped,
+    'dining',
+    'space_eyebrow',
+    'space_eyebrow_km',
+    language,
+    t('dining.spaceEyebrow', 'Ambiance'),
+    t('dining.spaceEyebrow', 'បរិយាកាស')
+  );
+  const title = cmsText(
+    grouped,
+    'dining',
+    'space_title',
+    'space_title_km',
+    language,
+    t('dining.theSpace', 'The Space'),
+    t('dining.theSpace', 'ទីកន្លែង')
+  );
+  const subtitle = cmsText(
+    grouped,
+    'dining',
+    'space_subtitle',
+    'space_subtitle_km',
+    language,
+    t(
+      'dining.theSpaceDesc',
+      'Open-air pavilions, teak terraces, and candlelit salons framed by ocean breeze and tropical gardens.'
+    ),
+    t(
+      'dining.theSpaceDesc',
+      'ពន្លាធម្មជាតិបើកចំហ តុឈើប្រណីត និងសាលទទួលទានអាហារក្រោមពន្លឺទៀន អមដោយខ្យល់អាកាសបរិសុទ្ធនៃមាត់សមុទ្រ និងសួនកម្សាន្តត្រូពិចដ៏ខៀវស្រងាត់។'
+    )
+  );
+
+  const rawGallery = parseMarketingList(grouped, 'dining', 'space_gallery');
+  if (rawGallery.length === 0) {
+    return { eyebrow, title, subtitle, photos: null };
+  }
+
+  const withImages = withResolvedListImages(rawGallery, 'image').map((item) => {
+    if (item?.image) return item;
+    const src = item?.src;
+    if (!src) return item;
+    const resolved = resolveActivityImage(src) || src;
+    return { ...item, image: resolved, src: resolved };
+  });
+
+  const photos = withImages
+    .map((item, index) => {
+      const rawSrc = item?.image || item?.src;
+      if (!rawSrc || !String(rawSrc).trim()) return null;
+      const resolved = resolveActivityImage(rawSrc) || String(rawSrc).trim();
+      const localizedTitle =
+        language === 'km'
+          ? String(item.title_km || item.title || '').trim()
+          : String(item.title || item.title_km || '').trim();
+      const localizedAlt =
+        language === 'km'
+          ? String(item.alt_km || item.alt || localizedTitle).trim()
+          : String(item.alt || item.alt_km || localizedTitle).trim();
+      const layout = normalizeDiningSpaceLayout(item.layout);
+      const id = String(item.id || `space-${index}`).trim() || `space-${index}`;
+      return {
+        id,
+        title: localizedTitle,
+        alt: localizedAlt,
+        layout,
+        src: resolved,
+        image: resolved,
+      };
+    })
+    .filter(Boolean);
+
+  return {
+    eyebrow,
+    title,
+    subtitle,
+    photos: photos.length > 0 ? photos : null,
+  };
+}
+
+/** Live CMS catalog: no fixture fallback after load (use skeletons + empty states in UI). */
+export function resolveLiveMarketingList(cmsItems, loading) {
+  const items = Array.isArray(cmsItems) ? cmsItems : [];
+  return {
+    items: loading ? [] : items,
+    loading: Boolean(loading),
+    isEmpty: !loading && items.length === 0,
+  };
 }

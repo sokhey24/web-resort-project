@@ -6,6 +6,7 @@ use App\Models\ActivityLog;
 use App\Models\Booking;
 use App\Models\Invoice;
 use App\Models\Payment;
+use App\Support\MediaDisk;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Storage;
 
@@ -43,7 +44,7 @@ class PaymentReceiptService
                     'name'     => $ref->resort?->name,
                     'phone'    => $ref->resort?->phone,
                     'email'    => $ref->resort?->email,
-                    'logo_url' => $ref->resort?->logo ? Storage::disk('public')->url($ref->resort->logo) : null,
+                    'logo_url' => MediaDisk::url($ref->resort?->logo),
                 ],
                 'branch'       => ['name' => $firstRoom?->branch?->name],
                 'rooms'        => $this->mapBookingRoomsForDocument($ref),
@@ -122,6 +123,10 @@ class PaymentReceiptService
             'payment_id'        => $payment->payment_id ?? "PAY-{$payment->id}",
             'source'            => $source ?? 'resort',
             'status'            => $payment->status,
+            'needs_reconciliation' => (bool) $payment->needs_reconciliation,
+            'reconciliation_reason' => $payment->reconciliation_reason,
+            'paid_amount'       => (float) ($payment->paid_amount ?? 0),
+            'refund_amount'     => (float) ($payment->refund_amount ?? 0),
             'amount'            => (float) $payment->amount,
             'currency'          => $payment->currency ?? 'USD',
             'payment_method'    => $payment->payment_method ?? $payment->method,
@@ -278,8 +283,8 @@ class PaymentReceiptService
         if ($isResort && !empty($ref['resort']['logo_url'])) {
             $resortModel = $payment->reference;
             if ($resortModel && $resortModel->resort?->logo) {
-                $candidate = Storage::disk('public')->path($resortModel->resort->logo);
-                if (is_file($candidate)) {
+                $candidate = MediaDisk::localPathOrTemp($resortModel->resort->logo);
+                if ($candidate && is_file($candidate)) {
                     $logoPath = $candidate;
                 }
             }
@@ -475,7 +480,7 @@ class PaymentReceiptService
             'action'      => $action,
             'model_type'  => Payment::class,
             'model_id'    => $payment->id,
-            'description' => "User #{$userId} {$action} for payment " . ($payment->payment_id ?? "PAY-{$payment->id}"),
+            'description' => "User {$userId} {$action} for payment " . ($payment->payment_id ?? "PAY-{$payment->id}"),
             'ip_address'  => $ip ?: null,
         ]);
     }

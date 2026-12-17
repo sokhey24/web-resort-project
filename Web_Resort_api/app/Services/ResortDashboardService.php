@@ -34,12 +34,23 @@ class ResortDashboardService
         }
         $todayStats = $user ? $this->payments->stats($todayPayFilters, $user) : $payStats;
 
+        $branchId = ! empty($filters['branch_id']) ? (int) $filters['branch_id'] : null;
+        $branchAccess = app(BranchAccessService::class);
+
         $rooms = Room::query();
         $bookings = Booking::query();
         $reviews = Review::query();
         $this->applyResortScope($rooms, $user, $filters['resort_id'] ?? null);
         $this->applyResortScope($bookings, $user, $filters['resort_id'] ?? null);
         $this->applyResortScope($reviews, $user, $filters['resort_id'] ?? null);
+        $branchAccess->applyBranchColumnScope($rooms, $user, 'branch_id', $branchId);
+        $branchAccess->applyBookingBranchScope($bookings, $user, $branchId);
+        if ($branchId) {
+            $reviews->where(function ($q) use ($branchId) {
+                $q->whereHas('room', fn ($r) => $r->where('branch_id', $branchId))
+                    ->orWhereHas('booking', fn ($b) => $b->where('branch_id', $branchId));
+            });
+        }
 
         $checkin = clone $bookings;
         $checkout = clone $bookings;
@@ -47,24 +58,23 @@ class ResortDashboardService
         $this->applyStayDate($checkout, $filters, 'check_out', $today);
 
         $active = (clone $bookings)->whereIn('status', ['confirmed', 'checked_in']);
-        $occupied = (clone $rooms)->where('status', 'occupied')->count();
-        $maintenance = (clone $rooms)->where('status', 'maintenance')->count();
-        $roomTotal = (clone $rooms)->count();
-        $sellable = $roomTotal - $maintenance;
-        $occupancyRate = $sellable <= 0
-            ? 0.0
-            : round(($occupied / $sellable) * 100, 1);
+        $totalRooms = (clone $rooms)->count();
+        $maintenanceRooms = (clone $rooms)->where('status', 'maintenance')->count();
+        $sellableRooms = max(1, $totalRooms - $maintenanceRooms);
+        $occupiedRooms = (clone $rooms)->where('status', 'occupied')->count();
+        $occupancyRate = round(($occupiedRooms / $sellableRooms) * 100, 1);
 
         $trendFilters = [
             'date_from' => $today->copy()->startOfMonth()->toDateString(),
             'date_to'   => $today->toDateString(),
             'resort_id' => ! empty($filters['resort_id']) ? (int) $filters['resort_id'] : null,
+            'branch_id' => $branchId,
         ];
 
         return [
             'rooms_available' => (clone $rooms)->where('status', 'available')->count(),
-            'rooms_occupied' => $occupied,
-            'rooms_maintenance' => $maintenance,
+            'rooms_occupied' => $occupiedRooms,
+            'rooms_maintenance' => $maintenanceRooms,
             'rooms_reserved' => (clone $rooms)->where('status', 'reserved')->count(),
             'occupancy_rate' => $occupancyRate,
             'occupancy_trend' => $this->reports->occupancyTrend($trendFilters, $user),
@@ -78,7 +88,7 @@ class ResortDashboardService
             'current_stays' => (clone $bookings)->where('status', 'checked_in')->count(),
             'pending_bookings' => (clone $bookings)->where('status', 'pending')->count(),
             'average_rating' => round((float) ($reviews->avg('rating') ?? 0), 1),
-            'coupon_used' => $this->couponUsedCount(),
+            'coupon_used' => $this->couponUsedCount($filters, $user),
             'revenue_today' => $todayStats['collected'] ?? 0,
             'revenue_total' => $payStats['collected'] ?? 0,
             'payments_paid' => $payStats['paid_count'] ?? 0,
@@ -112,33 +122,72 @@ class ResortDashboardService
         if (! empty($filters['resort_id'])) {
             $query->whereHas('booking', fn ($b) => $b->where('resort_id', (int) $filters['resort_id']));
         }
+        if (! empty($filters['branch_id'])) {
+            $query->whereHas('booking', fn ($b) => $b->where('branch_id', (int) $filters['branch_id']));
+        }
+
+        $monthNumExpression = DB::connection()->getDriverName() === 'sqlite'
+            ? DB::raw("CAST(strftime('%m', paid_at) AS INTEGER) as month_num")
+            : DB::raw('MONTH(paid_at) as month_num');
 
         return $query->select(
-                DB::raw('MONTH(paid_at) as month_num'),
-                DB::raw('MONTHNAME(paid_at) as month'),
+                $monthNumExpression,
                 DB::raw('SUM(paid_amount) as revenue')
             )
-            ->groupBy('month_num', 'month')
+            ->groupBy('month_num')
             ->orderBy('month_num')
             ->get()
             ->map(fn ($row) => [
-                'month' => $row->month,
+                'month' => Carbon::createFromDate((int) $year, (int) $row->month_num, 1)->format('F'),
                 'revenue' => (float) $row->revenue,
             ])
             ->values()
             ->toArray();
     }
 
-    protected function couponUsedCount(): int
+    protected function couponUsedCount(array $filters, ?User $user): int
     {
         if (! Schema::hasTable('coupons')) {
             return 0;
         }
+
+        $resortId = ! empty($filters['resort_id']) ? (int) $filters['resort_id'] : null;
+        $branchId = ! empty($filters['branch_id']) ? (int) $filters['branch_id'] : null;
+        $query = Coupon::query();
+
+        if ($branchId && Schema::hasColumn('coupons', 'branch_id')) {
+            $query->where(function ($q) use ($branchId) {
+                $q->whereNull('branch_id')->orWhere('branch_id', $branchId);
+            });
+        } elseif ($resortId) {
+            if (Schema::hasColumn('coupons', 'resort_id')) {
+                $query->where('resort_id', $resortId);
+            } elseif (Schema::hasColumn('coupons', 'branch_id')) {
+                $query->where(function ($q) use ($resortId) {
+                    $q->whereNull('branch_id')
+                        ->orWhereHas('branch', fn ($b) => $b->where('resort_id', $resortId));
+                });
+            }
+        }
+
+        if ($user && ! app(ResortAccessService::class)->bypassesResortScope($user) && ! $resortId && ! $branchId) {
+            $assigned = $user->assignedResortIds();
+            if ($assigned === []) {
+                return 0;
+            }
+            if (Schema::hasColumn('coupons', 'branch_id')) {
+                $query->where(function ($q) use ($assigned) {
+                    $q->whereNull('branch_id')
+                        ->orWhereHas('branch', fn ($b) => $b->whereIn('resort_id', $assigned));
+                });
+            }
+        }
+
         if (Schema::hasColumn('coupons', 'used_count')) {
-            return (int) Coupon::sum('used_count');
+            return (int) $query->sum('used_count');
         }
         if (Schema::hasColumn('coupons', 'is_used')) {
-            return (int) Coupon::where('is_used', true)->count();
+            return (int) (clone $query)->where('is_used', true)->count();
         }
 
         return 0;

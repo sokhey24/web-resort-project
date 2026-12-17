@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Button, message } from "antd";
+import { PlusOutlined } from "@ant-design/icons";
 import { MdStar, MdClose } from "react-icons/md";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { request } from "../../util/request";
@@ -19,9 +20,15 @@ export default function RoomImageUploader({
   canManage,
   onExistingChange,
 }) {
+  const fileInputRef = useRef(null);
   const [busyId, setBusyId] = useState(null);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [previews, setPreviews] = useState([]);
+
+  const existingCount = Array.isArray(existingImages) ? existingImages.length : 0;
+  const previewCount = Array.isArray(previews) ? previews.length : 0;
+  const totalPhotos = existingCount + previewCount;
+  const hasPhotos = totalPhotos > 0;
 
   useEffect(() => {
     const urls = pendingFiles.map((item) => ({
@@ -102,6 +109,9 @@ export default function RoomImageUploader({
   const card = dark ? "bg-gray-700/40 border-gray-600" : "bg-[#F5F8FC] border-[#D9E2EC]";
   const labelCls = dark ? "text-gray-300" : "text-[#486581]";
 
+  const visibleFileInputClass =
+    "block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-700 dark:file:text-gray-200 cursor-pointer";
+
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -111,6 +121,7 @@ export default function RoomImageUploader({
         </p>
         {canManage && (
           <input
+            ref={fileInputRef}
             type="file"
             accept={ROOM_IMAGE_ACCEPT}
             multiple
@@ -118,68 +129,79 @@ export default function RoomImageUploader({
               addFiles(e.target.files);
               e.target.value = "";
             }}
-            className="block w-full text-sm"
+            className={hasPhotos ? "sr-only" : visibleFileInputClass}
             aria-label="Select room images"
           />
         )}
       </div>
 
-      {existingImages.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {existingImages.map((image) => {
-            const src = roomImageSrc(image);
-            return (
-              <div key={image.id} className={`relative rounded-lg border overflow-hidden ${card}`}>
-                {src ? (
-                  <img src={src} alt="" className="w-full h-24 object-cover" />
-                ) : (
-                  <div className="h-24 flex items-center justify-center text-xs">No preview</div>
-                )}
-                {image.is_primary && (
+      {hasPhotos && (
+        <div className="space-y-3 mt-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {existingImages.map((image) => {
+              const src = roomImageSrc(image);
+              return (
+                <div key={image.id} className={`relative rounded-lg border overflow-hidden ${card}`}>
+                  {src ? (
+                    <img src={src} alt="" className="w-full h-24 object-cover" />
+                  ) : (
+                    <div className="h-24 flex items-center justify-center text-xs">No preview</div>
+                  )}
+                  {image.is_primary && (
+                    <span className="absolute top-1 left-1 text-[10px] px-1.5 py-0.5 rounded bg-[#FF6B00] text-white">Primary</span>
+                  )}
+                  {canManage && (
+                    <div className="absolute bottom-1 right-1 flex gap-1">
+                      {!image.is_primary && (
+                        <Button
+                          loading={busyId === image.id}
+                          className={roomActionClass(dark)}
+                          onClick={() => setPrimaryExisting(image)}
+                        >
+                          <MdStar size={12} /> Primary
+                        </Button>
+                      )}
+                      <Button className={roomActionClass(dark)} onClick={() => setRemoveTarget(image)}>
+                        <MdClose size={12} />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {previews.map((item) => (
+              <div key={item.id} className={`relative rounded-lg border overflow-hidden ${card}`}>
+                <img src={item.url} alt={item.name} className="w-full h-24 object-cover" />
+                {item.isPrimary && (
                   <span className="absolute top-1 left-1 text-[10px] px-1.5 py-0.5 rounded bg-[#FF6B00] text-white">Primary</span>
                 )}
-                {canManage && (
-                  <div className="absolute bottom-1 right-1 flex gap-1">
-                    {!image.is_primary && (
-                      <Button
-                        loading={busyId === image.id}
-                        className={roomActionClass(dark)}
-                        onClick={() => setPrimaryExisting(image)}
-                      >
-                        <MdStar size={12} /> Primary
-                      </Button>
-                    )}
-                    <Button className={roomActionClass(dark)} onClick={() => setRemoveTarget(image)}>
-                      <MdClose size={12} />
+                <div className="absolute bottom-1 right-1 flex gap-1">
+                  {!item.isPrimary && (
+                    <Button className={roomActionClass(dark)} onClick={() => markPendingPrimary(item.id)}>
+                      <MdStar size={12} /> Primary
                     </Button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {previews.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {previews.map((item) => (
-            <div key={item.id} className={`relative rounded-lg border overflow-hidden ${card}`}>
-              <img src={item.url} alt={item.name} className="w-full h-24 object-cover" />
-              {item.isPrimary && (
-                <span className="absolute top-1 left-1 text-[10px] px-1.5 py-0.5 rounded bg-[#FF6B00] text-white">Primary</span>
-              )}
-              <div className="absolute bottom-1 right-1 flex gap-1">
-                {!item.isPrimary && (
-                  <Button className={roomActionClass(dark)} onClick={() => markPendingPrimary(item.id)}>
-                    <MdStar size={12} /> Primary
+                  )}
+                  <Button className={roomActionClass(dark)} onClick={() => removePending(item.id)}>
+                    <MdClose size={12} />
                   </Button>
-                )}
-                <Button className={roomActionClass(dark)} onClick={() => removePending(item.id)}>
-                  <MdClose size={12} />
-                </Button>
+                </div>
               </div>
+            ))}
+          </div>
+
+          {canManage && (
+            <div className="pt-1">
+              <Button
+                type="dashed"
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={() => fileInputRef.current?.click()}
+                className="text-gray-700 dark:text-gray-300 hover:text-blue-600 hover:border-blue-500 font-medium"
+              >
+                Add picture
+              </Button>
             </div>
-          ))}
+          )}
         </div>
       )}
 

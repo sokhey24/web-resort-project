@@ -8,15 +8,6 @@ import {
 } from "recharts";
 import { useDarkMode } from "../../util/DarkModeContext";
 
-const data = [
-  { name: "Khmer Food", value: 28 },
-  { name: "Asian Food", value: 22 },
-  { name: "Western Food", value: 18 },
-  { name: "Seafood", value: 14 },
-  { name: "Drinks", value: 12 },
-  { name: "Desserts", value: 6 },
-];
-
 const COLORS = [
   "#3b82f6",
   "#22c55e",
@@ -52,7 +43,7 @@ const renderCustomLabel = ({
       fill="white"
       textAnchor="middle"
       dominantBaseline="central"
-      fontsize={14}
+      fontSize={14}
       fontWeight={600}
     >
       {`${(percent * 100).toFixed(0)}%`}
@@ -60,12 +51,14 @@ const renderCustomLabel = ({
   );
 };
 
-const CustomTooltip = ({ active, payload, dark }) => {
+const CustomTooltip = ({ active, payload, dark, total }) => {
   if (!active || !payload || !payload.length) {
     return null;
   }
 
   const item = payload[0];
+  const count = Number(item?.value ?? 0);
+  const pct = total > 0 ? ((count / total) * 100).toFixed(1) : "0";
 
   return (
     <div
@@ -84,17 +77,29 @@ const CustomTooltip = ({ active, payload, dark }) => {
           dark ? "text-gray-300" : "text-[#486581]"
         }`}
       >
-        Sales:{" "}
-        <span className="font-semibold">
-          {item.value}%
-        </span>
+        Items sold:{" "}
+        <span className="font-semibold">{count}</span>
+        <span className="ml-2 text-xs opacity-80">({pct}%)</span>
       </p>
     </div>
   );
 };
 
-export default function ChartCircleRestaurant() {
+export default function ChartCircleRestaurant({
+  data = [],
+  title = "Restaurant Sales",
+  subtitle = "Sales distribution by food category",
+}) {
   const dark = useDarkMode();
+
+  const hasLiveData = data.length > 0;
+  const displayData = hasLiveData
+    ? data
+    : [{ name: "No Orders", value: 1, _placeholder: true }];
+
+  const total = hasLiveData
+    ? displayData.reduce((sum, row) => sum + Number(row.value ?? 0), 0)
+    : 0;
 
   return (
     <div
@@ -104,14 +109,13 @@ export default function ChartCircleRestaurant() {
           : "border-[#D9E2EC] bg-white"
       }`}
     >
-      {/* Header */}
       <div className="mb-2">
         <h2
           className={`text-lg font-semibold ${
             dark ? "text-gray-100" : "text-[#102A43]"
           }`}
         >
-          Restaurant Sales
+          {title}
         </h2>
 
         <p
@@ -119,33 +123,32 @@ export default function ChartCircleRestaurant() {
             dark ? "text-gray-400" : "text-[#829AB1]"
           }`}
         >
-          Sales distribution by food category
+          {subtitle}
         </p>
       </div>
 
-      {/* Chart */}
       <div className="h-[300px] w-full">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
-              data={data}
+              data={displayData}
               cx="50%"
               cy="50%"
               outerRadius={105}
               dataKey="value"
               labelLine={false}
-              label={renderCustomLabel}
+              label={hasLiveData ? renderCustomLabel : false}
             >
-              {data.map((entry, index) => (
+              {displayData.map((entry, index) => (
                 <Cell
-                  key={`cell-${index}`}
-                  fill={COLORS[index % COLORS.length]}
+                  key={`cell-${entry.name}-${index}`}
+                  fill={hasLiveData ? COLORS[index % COLORS.length] : (dark ? "#4b5563" : "#d1d5db")}
                 />
               ))}
             </Pie>
 
             <Tooltip
-              content={<CustomTooltip dark={dark} />}
+              content={<CustomTooltip dark={dark} total={total} />}
             />
 
             <Legend

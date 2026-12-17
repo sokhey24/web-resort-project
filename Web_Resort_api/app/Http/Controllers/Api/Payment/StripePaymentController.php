@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Payment;
 
 use App\Http\Controllers\Controller;
 use App\Models\Booking;
+use App\Models\FoodOrder;
 use App\Models\Payment;
 use App\Services\BookingService;
 use App\Services\StripePaymentService;
@@ -27,6 +28,21 @@ class StripePaymentController extends Controller
 
         $payload = $this->stripe->createPaymentIntent(
             $booking,
+            $request->user(),
+            $validated['client_request_id'] ?? null
+        );
+
+        return response()->json(['data' => $payload], 201);
+    }
+
+    public function storeFoodIntent(Request $request, FoodOrder $foodOrder): JsonResponse
+    {
+        $validated = $request->validate([
+            'client_request_id' => 'nullable|string|max:128',
+        ]);
+
+        $payload = $this->stripe->createFoodOrderPaymentIntent(
+            $foodOrder,
             $request->user(),
             $validated['client_request_id'] ?? null
         );

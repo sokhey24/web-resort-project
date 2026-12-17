@@ -10,8 +10,10 @@ function formatMoney(amount) {
   return `USD ${n.toFixed(0)}`;
 }
 
-function branchSlug(branch) {
-  return branch?.slug || branch?.id || 'branches';
+/** Deterministic, always-valid branch page path built from the numeric ID (never a guessed slug). */
+function branchPagePath(branch) {
+  const id = branch?.branchId ?? branch?.id;
+  return id != null && id !== '' ? `/facilities/${id}` : '/facilities';
 }
 
 /**
@@ -30,8 +32,8 @@ export function buildConciergeCatalogDigest(branches, rooms, language = 'en') {
   );
   lines.push(
     isKm
-      ? 'នៅពេលភ្ញៀវសួរអំពីតម្លៃ ឬបន្ទប់ សូមណែនាំតំណ markdown ដូច [មើលបន្ទប់កែប](/branches/kep)។'
-      : 'When guests ask about prices, availability, or rooms, answer from this data and include markdown links e.g. [View Kep Rooms](/branches/kep).',
+      ? 'នៅពេលភ្ញៀវសួរអំពីតម្លៃ ឬបន្ទប់ សូមណែនាំតំណ markdown ដូច [មើលបន្ទប់]({PAGE_LINK}) ដោយប្រើតែ PAGE_LINK ដែលបានរាយខាងក្រោមសម្រាប់សាខានីមួយៗ។ កុំបង្កើតតំណថ្មី។'
+      : 'When guests ask about prices, availability, or rooms, answer from this data and include markdown links in the form [View Rooms]({PAGE_LINK}), using ONLY the PAGE_LINK listed below for that branch. Never invent a link.',
   );
   lines.push(
     isKm
@@ -57,9 +59,8 @@ export function buildConciergeCatalogDigest(branches, rooms, language = 'en') {
 
   for (const branch of branchList) {
     const id = branch.branchId ?? branch.id;
-    const slug = branchSlug(branch);
-    const path = branch.detailPath || `/branches/${slug}`;
-    const name = branch.name || slug;
+    const path = branchPagePath(branch);
+    const name = branch.name || `Branch ${id}`;
     const branchRooms = roomsByBranch.get(id) || [];
 
     const prices = branchRooms
@@ -96,7 +97,7 @@ export function buildConciergeCatalogDigest(branches, rooms, language = 'en') {
           : 'suites & villas';
 
     lines.push(
-      `- ${name} (${branch.city || branch.destination || 'Cambodia'}): ${typesLine}; ${priceRange}; link: [${isKm ? 'មើលបន្ទប់' : 'View rooms'}](${path})`,
+      `- BRANCH: ${name} (ID: ${id}) | ${branch.city || branch.destination || 'Cambodia'}: ${typesLine}; ${priceRange} | PAGE_LINK: ${path} | ROOMS: ${path}#available-rooms | BOOKING: /booking?branch_id=${id}&checkIn=YYYY-MM-DD&checkOut=YYYY-MM-DD`,
     );
   }
 

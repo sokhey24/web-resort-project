@@ -14,6 +14,8 @@ class StoreGuestTableReservationRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'branch_id' => 'required|integer|exists:branches,id',
+            'restaurant_table_id' => 'nullable|integer|exists:restaurant_tables,id',
             'reservation_date' => 'required|date|after_or_equal:today',
             'reservation_time' => 'required|date_format:H:i',
             'guest_count' => 'required|integer|min:1|max:20',

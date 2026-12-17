@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Booking;
+use App\Models\Branch;
 use App\Models\Payment;
 use App\Models\Resort;
 use App\Models\Role;
@@ -45,15 +46,24 @@ class StripePaymentTest extends TestCase
 
     protected function bookingFor(User $user): Booking
     {
-        $resort = Resort::create(['name' => 'R', 'slug' => 'r-stripe', 'address' => 'a', 'city' => 'c']);
+        $resort = Resort::create(['name' => 'R', 'slug' => 'r-stripe-'.uniqid(), 'address' => 'a', 'city' => 'c']);
+        $branch = Branch::create([
+            'resort_id' => $resort->id,
+            'name' => 'Main',
+            'address' => 'a',
+            'status' => 'active',
+            'is_active' => true,
+        ]);
         $type = RoomType::create([
             'resort_id' => $resort->id,
+            'branch_id' => $branch->id,
             'name' => 'Std',
             'base_price' => 100,
             'max_occupancy' => 4,
         ]);
         $room = Room::create([
             'resort_id' => $resort->id,
+            'branch_id' => $branch->id,
             'room_type_id' => $type->id,
             'room_number' => 'S-1',
             'price_per_night' => 100,
@@ -64,6 +74,7 @@ class StripePaymentTest extends TestCase
 
         $id = $this->postJson('/api/customer/bookings', [
             'resort_id' => $resort->id,
+            'branch_id' => $branch->id,
             'room_ids' => [$room->id],
             'check_in' => '2027-09-01',
             'check_out' => '2027-09-03',
@@ -366,6 +377,137 @@ class StripePaymentTest extends TestCase
         $payment = Payment::findOrFail($paymentId);
         $this->assertSame('bakong', $payment->gateway);
         $this->assertNotEmpty($payment->qr_payload);
+    }
+
+    public function test_keys_from_different_stripe_accounts_are_rejected_with_422(): void
+    {
+        config([
+            'services.stripe.key' => 'pk_test_51UiTdZKVydMU5eg8abc',
+            'services.stripe.secret' => 'sk_test_51UicQ530R545OKxoabc',
+        ]);
+        $user = $this->customer('stripe-mismatch@example.com');
+        $booking = $this->bookingFor($user);
+
+        $service = app(StripePaymentService::class);
+        $this->assertFalse($service->isEnabled());
+        $this->assertStringContainsString('different Stripe accounts', (string) $service->configurationProblem());
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/stripe/payment-intent")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('stripe');
+        $this->assertSame(0, Payment::where('booking_id', $booking->id)->where('gateway', 'stripe')->count());
+    }
+
+    public function test_stripe_api_error_returns_422_and_leaves_no_pending_payment(): void
+    {
+        $user = $this->customer('stripe-autherr@example.com');
+        $booking = $this->bookingFor($user);
+
+        $this->withMockedStripeClient(function ($paymentIntents) {
+            $paymentIntents->shouldReceive('create')
+                ->once()
+                ->andThrow(\Stripe\Exception\AuthenticationException::factory('Invalid API Key provided', 401));
+        });
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/stripe/payment-intent")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('stripe');
+        $this->assertSame(0, Payment::where('booking_id', $booking->id)->where('gateway', 'stripe')->count());
+    }
+
+    public function test_stale_intent_from_old_keys_is_retired_and_a_new_one_created(): void
+    {
+        $user = $this->customer('stripe-stale@example.com');
+        $booking = $this->bookingFor($user);
+        $stale = $this->pendingStripePayment($booking, $user, 'pi_from_old_account');
+
+        $this->withMockedStripeClient(function ($paymentIntents) {
+            $paymentIntents->shouldReceive('retrieve')
+                ->with('pi_from_old_account')
+                ->andThrow(\Stripe\Exception\InvalidRequestException::factory(
+                    'No such payment_intent', 404, null, null, null, 'resource_missing'
+                ));
+            $paymentIntents->shouldReceive('create')->once()->andReturn(PaymentIntent::constructFrom([
+                'id' => 'pi_fresh',
+                'client_secret' => 'cs_test_fresh',
+                'status' => 'requires_payment_method',
+            ]));
+        });
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/stripe/payment-intent")
+            ->assertCreated()
+            ->assertJsonPath('data.client_secret', 'cs_test_fresh')
+            ->assertJsonPath('data.publishable_key', 'pk_test_solara');
+
+        $this->assertSame('failed', $stale->fresh()->status);
+    }
+
+    public function test_amount_below_stripe_minimum_is_rejected_before_calling_stripe(): void
+    {
+        $service = app(StripePaymentService::class);
+        $this->assertSame(50, $service->minimumMinorUnits('USD'));
+
+        $this->withMockedStripeClient(function ($paymentIntents) {
+            $paymentIntents->shouldNotReceive('create');
+        });
+
+        try {
+            (fn () => $this->assertAboveStripeMinimum(0.01, 'USD'))->call($service);
+            $this->fail('Expected a validation error for $0.01.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $message = $e->errors()['stripe'][0];
+            $this->assertStringContainsString('minimum of $0.50 USD', $message);
+            $this->assertStringContainsString('$0.01 USD balance with KHQR (Bakong)', $message);
+        }
+
+        (fn () => $this->assertAboveStripeMinimum(0.50, 'USD'))->call($service);
+
+        $this->assertSame(50.0, $service->minimumAmount('JPY'));
+        try {
+            (fn () => $this->assertAboveStripeMinimum(49, 'JPY'))->call($service);
+            $this->fail('Expected a validation error for ¥49.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertStringContainsString('minimum of 50 JPY', $e->errors()['stripe'][0]);
+        }
+    }
+
+    public function test_micro_amount_booking_gets_422_without_creating_payment_or_intent(): void
+    {
+        $user = $this->customer('stripe-micro@example.com');
+        $booking = $this->bookingFor($user);
+        $booking->update(['total_amount' => 0.01, 'balance_due' => 0.01, 'subtotal' => 0.01]);
+
+        $folios = Mockery::mock(\App\Services\FolioService::class)->makePartial();
+        $folios->shouldReceive('outstandingBalance')->andReturn(0.01);
+        $this->app->instance(\App\Services\FolioService::class, $folios);
+
+        $this->withMockedStripeClient(function ($paymentIntents) {
+            $paymentIntents->shouldNotReceive('create');
+        });
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/stripe/payment-intent")
+            ->assertStatus(422)
+            ->assertJsonPath('errors.stripe.0', 'Card payments require a minimum of $0.50 USD. Please pay this $0.01 USD balance with KHQR (Bakong) instead.');
+
+        $this->assertSame(0, Payment::where('booking_id', $booking->id)->where('gateway', 'stripe')->count());
+    }
+
+    public function test_intent_payload_always_includes_publishable_key_and_minimum(): void
+    {
+        $user = $this->customer('stripe-payload@example.com');
+        $booking = $this->bookingFor($user);
+        $this->mockStripeClientForIntentCreate('pi_payload');
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/stripe/payment-intent", ['client_request_id' => 'req-payload-1'])
+            ->assertCreated()
+            ->assertJsonPath('data.publishable_key', 'pk_test_solara')
+            ->assertJsonPath('data.minimum_amount', 0.5)
+            ->assertJsonPath('data.currency', 'USD');
     }
 
     protected function tearDown(): void

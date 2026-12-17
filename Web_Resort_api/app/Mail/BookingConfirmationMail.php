@@ -9,7 +9,13 @@ use Illuminate\Mail\Mailables\Envelope;
 
 class BookingConfirmationMail extends Mailable
 {
-    public function __construct(public readonly Booking $booking) {}
+    /**
+     * @param  array<string, mixed>|null  $promoData  Return-guest voucher payload, or null for a clean invoice.
+     */
+    public function __construct(
+        public readonly Booking $booking,
+        public readonly ?array $promoData = null,
+    ) {}
 
     public function envelope(): Envelope
     {
@@ -24,6 +30,9 @@ class BookingConfirmationMail extends Mailable
     {
         return new Content(
             view: 'emails.booking-confirmation',
+            with: [
+                'promoData' => $this->promoData,
+            ],
         );
     }
 }

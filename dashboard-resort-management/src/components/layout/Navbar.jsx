@@ -9,29 +9,36 @@ import {
   MdLogout,
   MdKeyboardArrowDown,
   MdLock,
+  MdMenu,
 } from "react-icons/md";
 import { useNavigate } from "react-router-dom";
-import logoResort from "../../assets/image/LogoResort.jpg";
 import { useBranchStore } from "../../store/useBranchStore";
+import { useBrandingStore } from "../../store/useBrandingStore";
+import ResortLogo from "../brand/ResortLogo";
 import { ProfileStore } from "../../store/ProfileStore";
 import { useTranslation } from "../../i18n";
-import usePermission from "../../util/usePermission";
-import useRole from "../../util/useRole";
+import { useDashboardTranslation } from "../../context/DashboardTranslationContext";
+import { hasGlobalBranchAccess } from "../../util/branchScope";
 
 export const Navbar = ({
   darkMode,
   setDarkMode,
   notifPanel,
   unreadCount = 0,
-  markAllRead,
+  notifOpen,
+  onNotifOpenChange,
   handleLogout,
   roleLabel = "Staff",
+  isOnline = true,
+  showMobileMenuToggle = false,
+  onMobileMenuToggle,
 }) => {
   const navigate = useNavigate();
-  const { profile } = ProfileStore();
-  const { isAdmin } = useRole();
-  const { can } = usePermission();
+  const { profile, roles } = ProfileStore();
   const { t, language, setLanguage } = useTranslation();
+  const { t: dt } = useDashboardTranslation();
+  const resortName = useBrandingStore((s) => s.resortName);
+  const logoUrl = useBrandingStore((s) => s.logoUrl);
 
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
   const branches = useBranchStore((s) => s.branches);
@@ -41,7 +48,7 @@ export const Navbar = ({
   const initBranchScope = useBranchStore((s) => s.initBranchScope);
   const fetchBranches = useBranchStore((s) => s.fetchBranches);
 
-  const canBypassAll = can("admin.dashboard.view") || can("admin.resorts.view") || isAdmin;
+  const canBypassAll = hasGlobalBranchAccess(profile, roles);
 
   useEffect(() => {
     if (branches.length === 0) {
@@ -61,14 +68,14 @@ export const Navbar = ({
     );
 
     const mapped = active.map((b) => ({
-      value: b.id,
+      value: String(b.id),
       label: `📍 ${b.name}${b.city ? ` · ${b.city}` : ""}`,
     }));
 
     if (!branchScopeLocked) {
       return [
         {
-          value: null,
+          value: "",
           label: `🏢 ${t("brand.selectBranch")}: ${t("brand.allBranches")}`,
         },
         ...mapped,
@@ -80,27 +87,41 @@ export const Navbar = ({
 
   const userMenuItems = [
     { key: "profile", label: t("nav.profileAccount", "My Profile"), icon: <MdPerson size={14} /> },
-    { key: "setting", label: t("nav.settings", "Settings"), icon: <MdSettings size={14} /> },
+    {
+      key: "setting",
+      label: dt("sidebar.settings", t("nav.settings", "Settings")),
+      icon: <MdSettings size={14} />,
+    },
     { type: "divider" },
     { key: "logout", label: t("nav.logout", "Logout"), icon: <MdLogout size={14} />, danger: true },
   ];
 
   const selectLight =
-    "w-64 [&_.ant-select-selector]:!bg-white [&_.ant-select-selector]:!border-slate-200 [&_.ant-select-selector]:!rounded-lg [&_.ant-select-selection-item]:!text-slate-800 [&_.ant-select-arrow]:!text-slate-500";
+    "w-[min(100%,16rem)] min-w-[9rem] max-w-[16rem] [&_.ant-select-selector]:!bg-white [&_.ant-select-selector]:!border-slate-200 [&_.ant-select-selector]:!rounded-lg [&_.ant-select-selection-item]:!text-slate-800 [&_.ant-select-arrow]:!text-slate-500";
   const selectDark =
-    "w-64 [&_.ant-select-selector]:!bg-slate-800/80 [&_.ant-select-selector]:!border-slate-700 [&_.ant-select-selector]:!rounded-lg [&_.ant-select-selection-item]:!text-slate-100 [&_.ant-select-arrow]:!text-slate-400";
+    "w-[min(100%,16rem)] min-w-[9rem] max-w-[16rem] [&_.ant-select-selector]:!bg-slate-800/80 [&_.ant-select-selector]:!border-slate-700 [&_.ant-select-selector]:!rounded-lg [&_.ant-select-selection-item]:!text-slate-100 [&_.ant-select-arrow]:!text-slate-400";
 
   return (
     <header
-      className={`flex items-center justify-between px-5 h-16 shrink-0 sticky top-0 z-[99] border-b backdrop-blur-md transition-colors ${
+      className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 sm:px-5 min-h-16 py-2 shrink-0 sticky top-0 z-[99] border-b backdrop-blur-md transition-colors ${
         darkMode
           ? "bg-slate-900/90 border-slate-800 shadow-sm"
           : "bg-white/90 border-slate-200/80 shadow-sm"
       }`}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <img
-          src={logoResort}
+        {showMobileMenuToggle && (
+          <Button
+            type="text"
+            shape="circle"
+            className="lg:hidden shrink-0"
+            aria-label={t("dashboard.openMenu", "Open navigation menu")}
+            icon={<MdMenu size={22} className={darkMode ? "text-white" : "text-slate-800"} />}
+            onClick={() => onMobileMenuToggle?.()}
+          />
+        )}
+        <ResortLogo
+          src={logoUrl}
           alt="logo"
           className={`w-9 h-9 rounded-full object-cover border-2 shrink-0 ${
             darkMode ? "border-slate-600" : "border-slate-200"
@@ -111,12 +132,17 @@ export const Navbar = ({
             {t("brand.systemTitle", "Resort Management System")}
           </div>
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-            {roleLabel} · {t("brand.name", "Solara Resort & Spa")}
+            {roleLabel} · {resortName}
           </div>
         </div>
       </div>
 
       <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
+        {!isOnline && (
+          <Tag color="warning" className="m-0 font-medium border-amber-600 text-stone-900">
+            Offline
+          </Tag>
+        )}
         <Tooltip
           title={
             branchScopeLocked
@@ -129,10 +155,10 @@ export const Navbar = ({
               size="middle"
               className={darkMode ? selectDark : selectLight}
               placeholder={`🏢 ${t("brand.selectBranch")}: ${t("brand.allBranches")}`}
-              value={selectedBranchId}
+              value={branchScopeLocked ? selectedBranchId : (selectedBranchId ?? "")}
               disabled={branchScopeLocked}
               options={branchOptions}
-              onChange={(value) => setSelectedBranchId(value)}
+              onChange={(value) => setSelectedBranchId(value === "" ? null : value)}
               popupMatchSelectWidth={300}
               suffixIcon={
                 branchScopeLocked ? (
@@ -212,14 +238,13 @@ export const Navbar = ({
         </Tooltip>
 
         <Dropdown
+          open={notifOpen}
+          onOpenChange={onNotifOpenChange}
           popupRender={() => notifPanel}
           trigger={["click"]}
           placement="bottomRight"
-          onOpenChange={(open) => {
-            if (open && markAllRead) markAllRead();
-          }}
         >
-          <Badge count={unreadCount} size="small" offset={[-2, 2]}>
+          <Badge count={unreadCount} overflowCount={99} size="small" offset={[-2, 2]}>
             <Button
               type="text"
               shape="circle"

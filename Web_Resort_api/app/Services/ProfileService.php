@@ -7,8 +7,8 @@ use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use App\Support\MediaDisk;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Storage;
 use Throwable;
 
 class ProfileService
@@ -48,12 +48,12 @@ class ProfileService
                 $this->assertValidImage($data['profile_image']);
 
                 if ($user->profile_image) {
-                    Storage::disk('public')->delete($user->profile_image);
+                    MediaDisk::delete($user->profile_image);
                 }
 
                 $image = $data['profile_image'];
                 $filename = 'profile_' . $user->id . '_' . time() . '.' . strtolower($image->getClientOriginalExtension());
-                $path = $image->storeAs('profile_images', $filename, 'public');
+                $path = $image->storeAs('profile_images', $filename, MediaDisk::DISK);
 
                 $data['profile_image'] = $path;
                 $changes['profile_image'] = ['old' => $user->profile_image, 'new' => $path];
@@ -97,11 +97,11 @@ class ProfileService
 
         return DB::transaction(function () use ($user, $file) {
             if ($user->profile_image) {
-                Storage::disk('public')->delete($user->profile_image);
+                MediaDisk::delete($user->profile_image);
             }
 
             $filename = 'avatar_' . $user->id . '_' . time() . '.' . strtolower($file->getClientOriginalExtension());
-            $path = $file->storeAs('profile_images', $filename, 'public');
+            $path = $file->storeAs('profile_images', $filename, MediaDisk::DISK);
 
             $user->update(['profile_image' => $path]);
             $this->activityLogger->log($user, 'avatar_uploaded', 'Profile photo updated');
@@ -114,7 +114,7 @@ class ProfileService
     {
         return DB::transaction(function () use ($user) {
             if ($user->profile_image) {
-                Storage::disk('public')->delete($user->profile_image);
+                MediaDisk::delete($user->profile_image);
                 $user->update(['profile_image' => null]);
                 $this->activityLogger->log($user, 'avatar_deleted', 'Profile photo removed');
             }
@@ -429,6 +429,10 @@ class ProfileService
             'assigned_branch' => is_array($primaryBranch) ? ($primaryBranch['name'] ?? null) : ($primaryBranch['name'] ?? $primary['branch']['name'] ?? null),
             'primary_branch_id' => is_array($primaryBranch) ? ($primaryBranch['id'] ?? null) : ($primaryBranch['id'] ?? $primary['branch']['id'] ?? null),
             'two_factor_enabled' => $this->twoFactor->isEnabled($user),
+            'panel_role_label' => $this->panelRoleLabel($user),
+            'is_super_admin' => $user->isSuperAdmin(),
+            'is_branch_scoped_admin' => $user->isAdmin() && ! $user->isSuperAdmin() && $this->assignedBranchCount($user) > 0,
+            'login_otp_required' => (bool) $user->login_otp_required,
             'last_login_at' => $user->last_login_at?->format('Y-m-d H:i:s'),
             'last_login_human' => $user->last_login_at?->diffForHumans(),
             'created_at' => $user->created_at?->format('Y-m-d H:i:s'),
@@ -456,7 +460,11 @@ class ProfileService
             return null;
         }
 
-        if (!$record) {
+        if (! $record && $user->isGuestAccount()) {
+            $record = app(LoyaltyService::class)->ensureForUser($user);
+        }
+
+        if (! $record) {
             return null;
         }
 
@@ -498,7 +506,7 @@ class ProfileService
             return null;
         }
 
-        return asset('storage/' . ltrim($path, '/'));
+        return MediaDisk::url($path);
     }
 
     private function parseUserAgent(?string $userAgent): array
@@ -538,5 +546,31 @@ class ProfileService
             'platform' => $platform,
             'full' => $userAgent,
         ];
+    }
+
+    public function panelRoleLabel(User $user): string
+    {
+        $user->loadMissing('roles');
+
+        if ($user->isSuperAdmin()) {
+            return 'Super Admin';
+        }
+        if ($user->isAdmin()) {
+            return $this->assignedBranchCount($user) === 0 ? 'Super Admin' : 'Admin';
+        }
+
+        $role = $user->roles->first();
+
+        return $role?->display_name
+            ?? ($role?->name ? ucwords(str_replace('_', ' ', $role->name)) : 'Staff');
+    }
+
+    private function assignedBranchCount(User $user): int
+    {
+        if (! Schema::hasTable('user_branch')) {
+            return 0;
+        }
+
+        return (int) $user->branches()->count();
     }
 }

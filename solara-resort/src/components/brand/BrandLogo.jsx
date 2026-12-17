@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import logoUrl from '../../assets/logo.png';
+import { useGeneralBranding } from '../../hooks/useGeneralBranding.js';
 
 /**
  * Solara brand mark — shared across header, footer, and auth pages.
@@ -14,20 +14,26 @@ export function BrandLogo({
   name = 'SOLARA',
   tagline = 'Resort & Spa',
   asLink = true,
-  imageSrc,
+  linkClassName = '',
+  homeAriaLabel,
+  imageAlt,
 }) {
+  const { logoUrl: settingsLogo } = useGeneralBranding();
+  const resolvedLogo = settingsLogo || null;
   const content = (
     <span className={`inline-flex items-center gap-2.5 group tracking-tight ${className}`}>
-      <img
-        src={imageSrc || logoUrl}
-        alt="Solara Resort & Spa"
-        className={`shrink-0 group-hover:scale-[1.02] transition-transform ${imgClassName}`}
-        width={160}
-        height={40}
-        decoding="async"
-      />
+      {resolvedLogo ? (
+        <img
+          src={resolvedLogo}
+          alt={imageAlt || [name, tagline].filter(Boolean).join(' ') || 'Resort logo'}
+          className={`shrink-0 group-hover:scale-[1.02] transition-transform ${imgClassName}`}
+          width={160}
+          height={40}
+          decoding="async"
+        />
+      ) : null}
       {showWordmark && (
-        <span className="flex flex-col text-left">
+        <span className="flex flex-col text-left min-w-0">
           <span className={titleClassName}>{name}</span>
           <span className={taglineClassName}>{tagline}</span>
         </span>
@@ -42,8 +48,12 @@ export function BrandLogo({
   return (
     <Link
       to={to}
-      className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 rounded-sm"
-      aria-label="Solara Luxury Resort Home"
+      className={`block min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/50 rounded-sm ${linkClassName}`}
+      aria-label={
+        homeAriaLabel ||
+        [name, tagline].filter(Boolean).join(' ') ||
+        'Resort home'
+      }
     >
       {content}
     </Link>

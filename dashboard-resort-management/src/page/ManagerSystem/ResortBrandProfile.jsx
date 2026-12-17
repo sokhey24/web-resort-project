@@ -1,18 +1,37 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  MdEdit, MdDelete, MdSearch, MdUnfoldMore, MdKeyboardArrowUp,
-  MdKeyboardArrowDown, MdClose, MdAdd, MdAccountBalance,
+  MdEdit,
+  MdClose,
+  MdAdd,
+  MdAccountBalance,
+  MdEmail,
+  MdPhone,
+  MdLocationOn,
+  MdLanguage,
+  MdOpenInNew,
+  MdCategory,
+  MdLocalOffer,
+  MdHotel,
+  MdPercent,
+  MdCheckCircle,
+  MdFreeBreakfast,
+  MdPool,
+  MdWifi,
+  MdRestaurant,
+  MdSpa,
+  MdDirectionsCar,
+  MdLocalParking,
+  MdFitnessCenter,
+  MdBeachAccess,
+  MdLocalBar,
 } from "react-icons/md";
-import { Button } from "antd";
+import { Button, Spin } from "antd";
 import { request } from "../../util/request";
 import { useCatalogStore } from "../../store/CatalogStore";
 import { useDarkMode } from "../../util/DarkModeContext";
-import { PriceWithDiscount } from "../Room/RoomPrice";
-import { formatPercent } from "../Room/roomHelpers";
+import { formatMoney, formatPercent } from "../Room/roomHelpers";
 import ResortCatalogPreview from "./ResortCatalogPreview";
-
-const PAGE_SIZE = 10;
-const STATUSES  = ["all", "active", "inactive"];
+import { resolveGuestSiteUrl } from "../../util/resolveGuestSiteUrl";
 const RESORT_TYPES = ["Beachfront", "Riverside", "Island", "Mountain"];
 
 const FACILITY_PRESETS = [
@@ -76,38 +95,117 @@ async function syncResortFacilities(resortId, selectedNames, existing) {
   }
 }
 
-const STATUS_STYLE = {
-  active:   { dot: "bg-green-500",  light: "bg-green-50 text-green-700 ring-green-200",    dark: "bg-green-900/40 text-green-400 ring-green-700"   },
-  inactive: { dot: "bg-yellow-500", light: "bg-yellow-50 text-yellow-700 ring-yellow-200", dark: "bg-yellow-900/40 text-yellow-400 ring-yellow-700" },
-};
-
 const INIT = resortFormFromRecord(null);
 
-function BadgeWithDot({ status, dark }) {
-  const s = STATUS_STYLE[status] ?? STATUS_STYLE.inactive;
-  return (
-    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ring-1 ${dark ? s.dark : s.light}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
-      {status?.charAt(0).toUpperCase() + status?.slice(1)}
-    </span>
-  );
+const FACILITY_ICON_BY_NAME = {
+  "Swimming Pool": MdPool,
+  "Free Wi-Fi": MdWifi,
+  Restaurant: MdRestaurant,
+  Spa: MdSpa,
+  "Luxury Spa": MdSpa,
+  "Airport Transfer": MdDirectionsCar,
+  "Free Parking": MdLocalParking,
+  "Fitness Center": MdFitnessCenter,
+  Breakfast: MdFreeBreakfast,
+  Beachfront: MdBeachAccess,
+  Bar: MdLocalBar,
+  "Cocktail Bar": MdLocalBar,
+};
+
+function brandTokens(dark) {
+  return {
+    surface: dark ? "bg-gray-800" : "bg-white",
+    border: dark ? "border-gray-700" : "border-[#D9E2EC]",
+    text: dark ? "text-gray-100" : "text-[#102A43]",
+    muted: dark ? "text-gray-400" : "text-[#829AB1]",
+    pageBg: dark ? "bg-gray-900" : "bg-[#F5F8FC]",
+  };
 }
 
-function ResortAvatar({ name, logoUrl, dark }) {
-  if (logoUrl) return <img src={logoUrl} alt={name} className="w-9 h-9 rounded-lg object-cover shrink-0 border border-[#D9E2EC]" />;
-  const initials = name?.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase() ?? "R";
+function BrandLogo({ name, logoUrl, dark, className = "w-20 h-20" }) {
+  if (logoUrl) {
+    return (
+      <img
+        src={logoUrl}
+        alt={name}
+        className={`${className} rounded-2xl object-cover shrink-0 border-4 border-white dark:border-gray-800 shadow-xl`}
+      />
+    );
+  }
+  const initials = name?.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase() ?? "SR";
   return (
-    <div className={`w-9 h-9 rounded-lg flex items-center justify-center text-white font-bold text-xs shrink-0 ${dark ? "bg-[#1a3a5c]" : "bg-[#FF6B00]"}`}>
+    <div
+      className={`${className} rounded-2xl flex items-center justify-center text-white font-bold text-lg shrink-0 border-4 border-white dark:border-gray-800 shadow-xl ${
+        dark ? "bg-[#1a3a5c]" : "bg-[#FF6B00]"
+      }`}
+    >
       {initials}
     </div>
   );
 }
 
-function SortIcon({ column, sortCol, sortDir, dark }) {
-  if (sortCol !== column) return <MdUnfoldMore className={`text-base ${dark ? "text-[#829AB1]" : "text-gray-400"}`} />;
-  return sortDir === "asc"
-    ? <MdKeyboardArrowUp className={`text-base ${dark ? "text-gray-200" : "text-[#486581]"}`} />
-    : <MdKeyboardArrowDown className={`text-base ${dark ? "text-gray-200" : "text-[#486581]"}`} />;
+function BentoCard({ title, children, className = "", tokens }) {
+  return (
+    <section
+      className={`rounded-2xl border p-5 sm:p-6 shadow-sm ${tokens.surface} ${tokens.border} ${className}`}
+    >
+      {title && (
+        <h3 className={`text-sm font-semibold uppercase tracking-wide mb-4 ${tokens.muted}`}>
+          {title}
+        </h3>
+      )}
+      {children}
+    </section>
+  );
+}
+
+function ContactLine({ icon: Icon, label, children, tokens }) {
+  return (
+    <div className="flex gap-3 items-start">
+      <span
+        className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+          tokens.muted
+        } ${tokens.surface} border ${tokens.border}`}
+      >
+        <Icon className="text-lg text-[#FF6B00]" />
+      </span>
+      <div className="min-w-0">
+        <p className={`text-[11px] font-semibold uppercase tracking-wide ${tokens.muted}`}>{label}</p>
+        <div className={`text-sm mt-0.5 ${tokens.text}`}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function StatRow({ icon: Icon, label, value, tokens }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-2 border-b last:border-b-0 border-dashed border-gray-200 dark:border-gray-700">
+      <span className={`inline-flex items-center gap-2 text-sm ${tokens.muted}`}>
+        <Icon className="text-[#FF6B00]" size={18} />
+        {label}
+      </span>
+      <span className={`text-sm font-semibold text-right ${tokens.text}`}>{value}</span>
+    </div>
+  );
+}
+
+function facilityIconFor(name) {
+  return FACILITY_ICON_BY_NAME[name] ?? MdCheckCircle;
+}
+
+function resolveFacilities(resort) {
+  const fromApi = Array.isArray(resort?.facilities) ? resort.facilities : [];
+  return fromApi
+    .map((f) => (typeof f === "string" ? { name: f } : f))
+    .filter((f) => f?.name);
+}
+
+function discountPercent(resort) {
+  const pct =
+    Number(resort?.discount_percent) ||
+    Number(resort?.price_from_discount_percent) ||
+    0;
+  return pct > 0 ? pct : 0;
 }
 
 function ResortModal({ resort, onClose, onSaved, dark }) {
@@ -389,61 +487,25 @@ function ResortModal({ resort, onClose, onSaved, dark }) {
   );
 }
 
-function DeleteConfirm({ resort, onClose, onDeleted, dark }) {
-  const [loading, setLoading] = useState(false);
-  const handleDelete = async () => {
-    setLoading(true);
-    await request(`admin/resorts/${resort.id}`, "delete");
-    setLoading(false);
-    onDeleted();
-    onClose();
-  };
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
-      <div className={`rounded-xl shadow-2xl w-full max-w-sm p-6 ${dark ? "bg-gray-800 border border-gray-700" : "bg-white"}`}>
-        <h3 className={`text-base font-semibold mb-2 ${dark ? "text-gray-100" : "text-[#102A43]"}`}>Delete Resort</h3>
-        <p className={`text-sm mb-6 ${dark ? "text-gray-400" : "text-[#829AB1]"}`}>
-          Are you sure you want to delete <span className={`font-medium ${dark ? "text-gray-200" : "text-[#102A43]"}`}>{resort.name}</span>? This action cannot be undone.
-        </p>
-        <div className="flex justify-end gap-2">
-          <Button onClick={onClose} className={`px-4 py-2 text-sm rounded-lg border transition-colors ${dark ? "border-gray-600 text-gray-300 hover:bg-gray-700" : "border-[#D9E2EC] text-[#486581] hover:bg-[#F5F8FC]"}`}>
-            Cancel
-          </Button>
-          <Button onClick={handleDelete} disabled={loading} className="px-4 py-2 text-sm rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-60 transition-colors">
-            {loading ? "Deleting…" : "Delete"}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function ResortBrandProfile({ showPageHeader = true }) {
   const dark = useDarkMode();
-  const [resorts,  setResorts]  = useState([]);
-  const [loading,  setLoading]  = useState(true);
-  const [search,   setSearch]   = useState("");
-  const [status,   setStatus]   = useState("all");
-  const [sortCol,  setSortCol]  = useState("name");
-  const [sortDir,  setSortDir]  = useState("asc");
-  const [page,     setPage]     = useState(1);
-  const [editing,  setEditing]  = useState(null);
-  const [adding,   setAdding]   = useState(false);
-  const [deleting, setDeleting] = useState(null);
-
-  const [apiPages, setApiPages] = useState(1);
+  const tokens = brandTokens(dark);
+  const [resort, setResort] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(null);
+  const [creating, setCreating] = useState(false);
 
   const load = () => {
     setLoading(true);
-    request("admin/resort-profile", "get").then((res) => {
-      const profile = res?.data;
-      setResorts(profile ? [profile] : []);
-      setApiPages(1);
-      setLoading(false);
-    }).catch(() => {
-      setResorts([]);
-      setLoading(false);
-    });
+    request("admin/resort-profile", "get")
+      .then((res) => {
+        setResort(res?.data ?? null);
+        setLoading(false);
+      })
+      .catch(() => {
+        setResort(null);
+        setLoading(false);
+      });
   };
 
   const syncGlobalCatalog = () => {
@@ -456,232 +518,319 @@ export default function ResortBrandProfile({ showPageHeader = true }) {
     load();
     syncGlobalCatalog();
   };
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSort = (col) => {
-    if (sortCol === col) setSortDir(d => d === "asc" ? "desc" : "asc");
-    else { setSortCol(col); setSortDir("asc"); }
-    setPage(1);
+  useEffect(() => {
+    load();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stars = Math.min(5, Math.max(1, Number(resort?.stars) || 5));
+  const facilities = resort ? resolveFacilities(resort) : [];
+  const pctOff = resort ? discountPercent(resort) : 0;
+  const priceFrom = Number(resort?.price_from) || 0;
+  const roomsTotal = resort?.rooms_count ?? resort?.available_rooms_count ?? 0;
+  const isActive = resort?.status === "active";
+
+  const openEdit = () => {
+    if (resort) setEditing(resort);
   };
-
-  const pageItems = useMemo(() => {
-    return [...resorts].sort((a, b) => {
-      const cmp = String(a[sortCol] ?? "").localeCompare(String(b[sortCol] ?? ""));
-      return sortDir === "asc" ? cmp : -cmp;
-    });
-  }, [resorts, sortCol, sortDir]);
-
-  const totalPages = apiPages;
-
-  // ── theme tokens (same as Branch) ──
-  const card      = dark ? "bg-gray-800 border-gray-700"  : "bg-white border-[#D9E2EC]";
-  const cardHdr   = dark ? "border-gray-700"               : "border-[#D9E2EC]";
-  const titleCls  = dark ? "text-gray-100"                 : "text-[#102A43]";
-  const subText   = dark ? "text-gray-400"                 : "text-[#829AB1]";
-  const thead     = dark ? "bg-gray-700/60"                : "bg-[#F5F8FC]";
-  const thText    = dark ? "text-gray-400"                 : "text-[#829AB1]";
-  const thHover   = dark ? "hover:bg-gray-700"             : "hover:bg-[#F5F8FC]";
-  const tbody     = dark ? "bg-gray-800 divide-gray-700"   : "bg-white divide-gray-100";
-  const rowHover  = dark ? "hover:bg-gray-700/50"          : "hover:bg-[#F5F8FC]";
-  const cellText  = dark ? "text-gray-300"                 : "text-[#486581]";
-  const cellMuted = dark ? "text-[#829AB1]"                 : "text-[#829AB1]";
-  const divider   = dark ? "divide-gray-700"               : "divide-gray-200";
-  const filterBg  = dark ? "bg-gray-700"                   : "bg-[#F5F8FC]";
-  const filterBtn = dark ? "text-[#829AB1] hover:text-gray-200" : "text-[#829AB1] hover:text-[#486581]";
-  const filterAct = dark ? "bg-gray-600 text-gray-100 shadow" : "bg-white text-[#102A43] shadow";
-  const searchCls = dark
-    ? "pl-9 pr-3 py-1.5 text-sm border border-gray-600 bg-gray-700 text-gray-100 placeholder-[#829AB1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30 w-48"
-    : "pl-9 pr-3 py-1.5 text-sm border border-[#D9E2EC] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30 w-48";
-  const pageBtn   = dark
-    ? "px-3 py-1.5 rounded-[8px] border border-gray-600 text-xs font-semibold hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-gray-300"
-    : "px-3 py-1.5 rounded-[8px] border border-[#D9E2EC] text-xs font-semibold hover:bg-[#F5F8FC] disabled:opacity-40 disabled:cursor-not-allowed";
-  const pageNum   = (active) => active
-    ? "w-8 h-8 rounded-[8px] text-xs font-semibold bg-[#FF6B00] text-white"
-    : `w-8 h-8 rounded-lg text-xs font-medium transition-colors ${dark ? "hover:bg-gray-700 text-gray-400" : "hover:bg-[#F5F8FC] text-[#486581]"}`;
-
-  const HeadCell = ({ col, label }) => (
-    <th onClick={() => handleSort(col)}
-      className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider cursor-pointer select-none whitespace-nowrap ${thText} ${thHover}`}>
-      <span className="inline-flex items-center gap-1">
-        {label}
-        <SortIcon column={col} sortCol={sortCol} sortDir={sortDir} dark={dark} />
-      </span>
-    </th>
-  );
 
   return (
     <div
-      className={`transition-colors duration-200 ${showPageHeader ? `min-h-full rounded-xl p-4 ${dark ? "bg-gray-900" : "bg-[#F5F8FC]"}` : ""}`}
+      className={`transition-colors duration-200 ${
+        showPageHeader ? `min-h-full rounded-xl p-4 sm:p-6 ${tokens.pageBg}` : ""
+      }`}
       style={{ fontFamily: "Inter, Poppins, sans-serif" }}
     >
       {showPageHeader && (
-        <div>
-          <h2 className={`text-[26px] font-bold flex items-center gap-2 ${titleCls}`}>
-            <MdAccountBalance className="text-blue-500" /> Resort Brand Profile
+        <div className="mb-6">
+          <h2 className={`text-[26px] font-bold flex items-center gap-2 ${tokens.text}`}>
+            <MdAccountBalance className="text-[#FF6B00]" /> Resort Brand Profile
           </h2>
-          <p className={`text-xs mb-5 ${subText}`}>
-            Manage central brand assets, global logo, contact details, and overarching resort policies.
+          <p className={`text-sm mt-1 ${tokens.muted}`}>
+            Executive showcase of Solara&apos;s central brand identity, contacts, and guest-facing promises.
           </p>
         </div>
       )}
 
-      <div className={`rounded-xl shadow-sm border overflow-hidden ${card}`}>
-
-        {/* ── Header ── */}
-        <div className={`px-6 py-4 border-b flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${cardHdr}`}>
-          <div className="flex items-center gap-2">
-            <span className={`text-[18px] font-semibold ${titleCls}`}>Brand Profile</span>
-            <span className={`px-2 py-0.5 rounded-full text-xs font-medium ring-1 ${
-              dark ? "bg-blue-900/40 text-blue-400 ring-blue-700" : "bg-[#FF6B00]/10 text-[#102A43] ring-[#FF6B00]/20"
-            }`}>
-              {pageItems.length ? "1 brand" : "Not configured"}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className={`flex gap-1 rounded-lg p-1 ${filterBg}`}>
-              {STATUSES.map(s => (
-                <Button key={s} onClick={() => { setStatus(s); setPage(1); }}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${status === s ? filterAct : filterBtn}`}>
-                  {s.charAt(0).toUpperCase() + s.slice(1)}
-                </Button>
-              ))}
-            </div>
-            <div className="relative">
-              <MdSearch className={`absolute left-3 top-1/2 -translate-y-1/2 text-lg ${dark ? "text-gray-400" : "text-gray-400"}`} />
-              <input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
-                placeholder="Search…" className={searchCls} />
-            </div>
-            {!pageItems.length && !loading && (
-              <Button onClick={() => setAdding(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[10px] bg-[#FF6B00] text-white hover:bg-[#e05e00]">
-                <MdAdd size={14} /> Create brand profile
-              </Button>
-            )}
-          </div>
+      {loading ? (
+        <div
+          className={`flex min-h-[320px] items-center justify-center rounded-2xl border ${tokens.surface} ${tokens.border}`}
+        >
+          <Spin size="large" tip="Loading brand profile…" />
         </div>
-
-        {/* ── Table ── */}
-        <div className="overflow-x-auto">
-          <table className={`min-w-full divide-y ${divider}`}>
-            <thead className={thead}>
-              <tr >
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider w-12 mb-5 ${thText}`}>No.</th>
-                <HeadCell col="name"    label="Resort Name" />
-                <HeadCell col="email"   label="Email" />
-                <HeadCell col="phone"   label="Phone" />
-                <HeadCell col="city"    label="City" />
-                <HeadCell col="country" label="Country" />
-                <HeadCell col="resort_type" label="Type" />
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Guest rating</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Promo</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Rooms</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Discount</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>From / night</th>
-                <HeadCell col="status"  label="Status" />
-                <th className={`px-4 py-3 text-center text-xs font-medium uppercase tracking-wider ${thText}`}>Action</th>
-              </tr>
-            </thead>
-            <tbody className={`${tbody} divide-y`}>
-              {loading ? (
-                <tr><td colSpan={14} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
-              ) : pageItems.length === 0 ? (
-                <tr><td colSpan={14} className={`py-16 text-center text-sm ${subText}`}>No resorts found</td></tr>
-              ) : pageItems.map((r, idx) => (
-                <tr key={r.id} className={`transition-colors ${rowHover}`}>
-                  <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-3">
-                      <ResortAvatar name={r.name} logoUrl={r.logo_url} dark={dark} />
-                      <span className={`text-sm font-medium ${titleCls}`}>{r.name}</span>
-                    </div>
-                  </td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{r.email ?? "—"}</td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{r.phone ?? "—"}</td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{r.city ?? "—"}</td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{r.country ?? "—"}</td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>{r.resort_type ?? "—"}</td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>
-                    {Number(r.rating) > 0 ? (
-                      <span>{Number(r.rating).toFixed(1)} <span className={cellMuted}>({r.review_count ?? 0})</span></span>
-                    ) : (
-                      <span className={cellMuted}>—</span>
-                    )}
-                  </td>
-                  <td className={`px-6 py-4 text-sm max-w-[140px] truncate ${cellText}`} title={r.promo_tag ?? ""}>
-                    {r.promo_tag || <span className={cellMuted}>—</span>}
-                  </td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>
-                    <span className="block">{r.available_rooms_count ?? 0} avail</span>
-                    <span className={`text-xs ${cellMuted}`}>{r.rooms_count ?? 0} total · {r.branch_count ?? 0} branches</span>
-                  </td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>
-                    {Number(r.price_from_discount_percent) > 0 ? (
-                      <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-bold ${dark ? "bg-green-900/40 text-green-400" : "bg-green-50 text-green-700"}`}>
-                        {formatPercent(Number(r.price_from_discount_percent))}% OFF
-                      </span>
-                    ) : (
-                      <span className={cellMuted}>—</span>
-                    )}
-                  </td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm ${cellText}`}>
-                    {Number(r.price_from) > 0 ? (
-                      <PriceWithDiscount
-                        price={Number(r.price_from_original || r.price_from)}
-                        percent={Number(r.price_from_discount_percent || 0)}
-                        dark={dark}
-                        suffix=" / night"
-                      />
-                    ) : (
-                      <span className={cellMuted}>—</span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap"><BadgeWithDot status={r.status} dark={dark} /></td>
-                  <td className="px-4 py-4">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <Button onClick={() => setEditing(r)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                          dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-[#FFF3E8] text-[#FF6B00] hover:bg-orange-100"
-                        }`}>
-                        <MdEdit size={14} /> Edit
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      ) : !resort ? (
+        <div
+          className={`rounded-2xl border p-10 sm:p-14 text-center shadow-sm ${tokens.surface} ${tokens.border}`}
+        >
+          <div
+            className={`mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl ${
+              dark ? "bg-gray-700" : "bg-[#FF6B00]/10"
+            }`}
+          >
+            <MdAccountBalance className="text-3xl text-[#FF6B00]" />
+          </div>
+          <h3 className={`text-xl font-bold font-serif ${tokens.text}`}>No brand profile yet</h3>
+          <p className={`mt-2 text-sm max-w-md mx-auto ${tokens.muted}`}>
+            Configure Solara&apos;s master logo, contact channels, and guest search card before publishing to the website.
+          </p>
+          <Button
+            type="primary"
+            size="large"
+            icon={<MdAdd />}
+            onClick={() => setCreating(true)}
+            className="!mt-6 !h-11 !px-6 !font-semibold !bg-[#FF6B00] hover:!bg-[#e05e00] !border-none"
+          >
+            Create Initial Brand Profile
+          </Button>
         </div>
-
-        {/* ── Pagination ── */}
-        <div className={`px-6 py-3 border-t flex items-center justify-between text-sm ${cardHdr} ${subText}`}>
-          <span>Page {page} of {totalPages}</span>
-          <div className="flex items-center gap-1">
-            <Button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className={pageBtn}>Previous</Button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1)
-              .filter(p => p === 1 || p === totalPages || Math.abs(p - page) <= 1)
-              .reduce((acc, p, i, arr) => { if (i > 0 && p - arr[i - 1] > 1) acc.push("…"); acc.push(p); return acc; }, [])
-              .map((p, i) => p === "…"
-                ? <span key={`e-${i}`} className={`px-2 ${cellMuted}`}>…</span>
-                : <Button key={p} onClick={() => setPage(p)} className={pageNum(page === p)}>{p}</Button>
+      ) : (
+        <div className="space-y-6">
+          {/* Hero banner */}
+          <div className={`relative overflow-hidden rounded-2xl border shadow-md ${tokens.border}`}>
+            <div className="relative h-40 sm:h-52 md:h-56">
+              {resort.cover_image_url ? (
+                <img
+                  src={resort.cover_image_url}
+                  alt=""
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <div
+                  className={`absolute inset-0 ${
+                    dark
+                      ? "bg-gradient-to-br from-gray-800 via-[#1a3a5c] to-gray-900"
+                      : "bg-gradient-to-br from-[#FFF3E8] via-[#FFE8D4] to-[#F5F8FC]"
+                  }`}
+                />
               )}
-            <Button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages} className={pageBtn}>Next</Button>
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/35 to-black/10" />
+            </div>
+
+            <div className="relative px-5 sm:px-8 pb-6 sm:pb-8 -mt-12 sm:-mt-14">
+              <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-end gap-4 min-w-0">
+                  <BrandLogo name={resort.name} logoUrl={resort.logo_url} dark={dark} />
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1
+                        className={`text-2xl sm:text-3xl font-bold font-serif truncate ${tokens.text} !text-white drop-shadow-sm`}
+                      >
+                        {resort.name}
+                      </h1>
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
+                          isActive
+                            ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40"
+                            : "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40"
+                        }`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${isActive ? "bg-emerald-400" : "bg-amber-400"}`} />
+                        {isActive ? "Active Sanctuary" : "Inactive"}
+                      </span>
+                    </div>
+                    <p className="text-amber-300/95 text-sm font-medium tracking-wide">
+                      {"★".repeat(stars)}
+                      <span className="text-white/90 ml-1.5">{stars}-Star Luxury Resort</span>
+                    </p>
+                    {resort.tagline && (
+                      <p className="text-white/85 italic text-sm sm:text-base max-w-xl leading-relaxed">
+                        {resort.tagline}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <Button
+                    type="primary"
+                    size="large"
+                    icon={<MdEdit />}
+                    onClick={openEdit}
+                    className="!h-11 !px-5 !font-semibold !bg-[#FF6B00] hover:!bg-[#e05e00] !border-none"
+                  >
+                    Edit Brand Profile
+                  </Button>
+                  <Button
+                    size="large"
+                    icon={<MdOpenInNew />}
+                    href={resolveGuestSiteUrl()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`!h-11 !px-5 !font-semibold ${
+                      dark ? "!bg-gray-800 !text-gray-100 !border-gray-600" : "!bg-white/95 !text-[#102A43]"
+                    }`}
+                  >
+                    Preview on Guest Web ↗
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bento grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5 auto-rows-min">
+            <BentoCard title="Headquarters & Official Contacts" tokens={tokens} className="xl:col-span-1">
+              <div className="space-y-4">
+                <ContactLine icon={MdEmail} label="Central Email" tokens={tokens}>
+                  <a href={`mailto:${resort.email}`} className="hover:text-[#FF6B00] break-all">
+                    {resort.email || "—"}
+                  </a>
+                </ContactLine>
+                <ContactLine icon={MdPhone} label="Official Hotline" tokens={tokens}>
+                  {resort.phone || resort.central_phone || "—"}
+                </ContactLine>
+                <ContactLine icon={MdLocationOn} label="Address" tokens={tokens}>
+                  <span className="block">
+                    {[resort.address, resort.city, resort.country].filter(Boolean).join(", ") || "—"}
+                  </span>
+                </ContactLine>
+                <ContactLine icon={MdLanguage} label="Official Website" tokens={tokens}>
+                  {resort.website ? (
+                    <a
+                      href={resort.website}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#FF6B00] hover:underline break-all"
+                    >
+                      {resort.website}
+                      <MdOpenInNew className="shrink-0" />
+                    </a>
+                  ) : (
+                    "—"
+                  )}
+                </ContactLine>
+              </div>
+            </BentoCard>
+
+            <BentoCard title="Commercial & Operational Snapshot" tokens={tokens} className="xl:col-span-1">
+              <StatRow
+                icon={MdCategory}
+                label="Resort category"
+                value={resort.resort_type || "—"}
+                tokens={tokens}
+              />
+              <StatRow
+                icon={MdLocalOffer}
+                label="Promo campaign code"
+                value={resort.promo_tag || "—"}
+                tokens={tokens}
+              />
+              <StatRow
+                icon={MdHotel}
+                label="Starting rates"
+                value={
+                  priceFrom > 0 ? (
+                    <span>
+                      {formatMoney(Number(resort.price_from_original || priceFrom))}
+                      {pctOff > 0 && (
+                        <span className={`ml-2 text-xs font-normal ${tokens.muted}`}>
+                          (from {formatMoney(priceFrom)} / night)
+                        </span>
+                      )}
+                      {pctOff <= 0 && <span className={tokens.muted}> / night</span>}
+                    </span>
+                  ) : (
+                    "Set after rooms are published"
+                  )
+                }
+                tokens={tokens}
+              />
+              {pctOff > 0 && (
+                <StatRow
+                  icon={MdPercent}
+                  label="Discount snapshot"
+                  value={
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {formatPercent(pctOff)}% active
+                    </span>
+                  }
+                  tokens={tokens}
+                />
+              )}
+              <StatRow
+                icon={MdHotel}
+                label="Total accommodations"
+                value={`${roomsTotal} villas & suites`}
+                tokens={tokens}
+              />
+              <div className="flex flex-wrap gap-2 pt-3 mt-1">
+                {resort.free_cancellation !== false && resort.free_cancellation !== 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ${
+                      dark
+                        ? "bg-emerald-900/30 text-emerald-300 ring-emerald-700/50"
+                        : "bg-emerald-50 text-emerald-800 ring-emerald-200"
+                    }`}
+                  >
+                    <MdCheckCircle /> Free Cancellation Guaranteed
+                  </span>
+                )}
+                {resort.breakfast_options !== false && resort.breakfast_options !== 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ${
+                      dark
+                        ? "bg-amber-900/30 text-amber-200 ring-amber-700/50"
+                        : "bg-amber-50 text-amber-900 ring-amber-200"
+                    }`}
+                  >
+                    <MdFreeBreakfast /> Daily Breakfast Options
+                  </span>
+                )}
+              </div>
+            </BentoCard>
+
+            <BentoCard
+              title="Brand Philosophy & Story"
+              tokens={tokens}
+              className="lg:col-span-2 xl:col-span-3"
+            >
+              <p className={`text-sm sm:text-base leading-relaxed whitespace-pre-wrap ${tokens.text}`}>
+                {resort.description?.trim()
+                  ? resort.description
+                  : "Add a rich brand narrative in Edit Brand Profile to tell guests what makes Solara unforgettable."}
+              </p>
+            </BentoCard>
+
+            <BentoCard
+              title="Core Brand Facilities & Privileges"
+              tokens={tokens}
+              className="lg:col-span-2 xl:col-span-3"
+            >
+              <div className="flex flex-wrap gap-2">
+                {facilities.length === 0 ? (
+                  <p className={`text-sm ${tokens.muted}`}>
+                    No facilities selected yet — add them in Edit Brand Profile.
+                  </p>
+                ) : (
+                  facilities.map((f) => {
+                  const Icon = facilityIconFor(f.name);
+                  return (
+                    <span
+                      key={f.id ?? f.name}
+                      className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-medium ${
+                        tokens.border
+                      } ${dark ? "bg-gray-700/50 text-gray-200" : "bg-[#F5F8FC] text-[#486581]"}`}
+                    >
+                      <Icon className="text-[#FF6B00]" size={18} />
+                      {f.name}
+                    </span>
+                  );
+                  })
+                )}
+              </div>
+            </BentoCard>
           </div>
         </div>
-      </div>
+      )}
 
-      {(editing || adding) && (
+      {(editing || creating) && (
         <ResortModal
           resort={editing}
-          onClose={() => { setEditing(null); setAdding(false); }}
+          onClose={() => {
+            setEditing(null);
+            setCreating(false);
+          }}
           onSaved={onResortListChanged}
-          dark={dark}
-        />
-      )}
-      {deleting && (
-        <DeleteConfirm
-          resort={deleting}
-          onClose={() => setDeleting(null)}
-          onDeleted={onResortListChanged}
           dark={dark}
         />
       )}

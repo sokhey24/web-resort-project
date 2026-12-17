@@ -3,7 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Storage;
+use App\Support\MediaDisk;
 
 class WebsiteContent extends Model
 {
@@ -14,7 +14,7 @@ class WebsiteContent extends Model
     public function getImageUrlAttribute(): ?string
     {
         return $this->image_path
-            ? Storage::disk('public')->url($this->image_path)
+            ? MediaDisk::url($this->image_path)
             : null;
     }
 }

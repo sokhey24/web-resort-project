@@ -1,15 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   MdEdit, MdDelete, MdSearch, MdUnfoldMore, MdKeyboardArrowUp,
-  MdKeyboardArrowDown, MdClose, MdAdd, MdLocationOn,
+  MdKeyboardArrowDown, MdClose, MdAdd, MdLocationOn, MdOpenInNew,
+  MdAutoAwesome,
 } from "react-icons/md";
 import { request } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
-import { Button } from "antd";
+import { Button, message } from "antd";
+import AdminLeafletPicker from "../../components/maps/AdminLeafletPicker";
+import {
+  parseAndResolveGoogleUrl,
+  normalizeLatLngPair,
+  validateLatitude,
+  validateLongitude,
+} from "../../util/geoCoordinates";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import useCatalogData from "../../hooks/useCatalogData";
+import { refreshCatalogAfterMutation } from "../../store/CatalogStore";
+import { useBranchStore } from "../../store/useBranchStore";
 import { asList } from "../../util/asList";
 import { BRANCH_AMENITY_PRESETS, normalizeAmenityList } from "../../constants/branchAmenities";
+import { BRANCH_REGION_GROUP_OPTIONS } from "../../constants/branchRegionGroups";
 
 const STATUSES = ["all", "active", "inactive", "maintenance"];
 
@@ -20,6 +32,30 @@ const STATUS_STYLE = {
 };
 
 const PAGE_SIZE = 10;
+
+function isBranchProtectedFromDelete(branch) {
+  return (
+    branch?.id === 1
+    || branch?.is_main
+    || branch?.slug === "main-branch"
+    || branch?.name?.toLowerCase().includes("main")
+  );
+}
+
+function guestBranchLiveUrl(branch) {
+  const slugOrId = branch?.slug || branch?.id;
+  return `${window.location.protocol}//${window.location.hostname}:3000/branch/${slugOrId}`;
+}
+
+const ACTION_CLUSTER_CLS = "inline-flex items-center justify-center gap-1.5 flex-nowrap shrink-0";
+const ACTION_EDIT_CLS =
+  "shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border/80 bg-card hover:bg-accent text-foreground transition inline-flex items-center gap-1.5 shadow-sm";
+const ACTION_MEDIA_CLS =
+  "shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 transition inline-flex items-center gap-1.5";
+const ACTION_ICON_CLS =
+  "shrink-0 h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-accent rounded-lg transition inline-flex items-center justify-center";
+const ACTION_DELETE_CLS =
+  "shrink-0 h-8 w-8 rounded-lg transition inline-flex items-center justify-center";
 
 function BranchAvatar({ name, dark }) {
   const initials = name?.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase() ?? "B";
@@ -136,9 +172,16 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
       ? {
           resort_id: branch.resort_id,
           name: branch.name,
+          city: branch.city ?? "",
+          slug: branch.slug ?? "",
+          region_group: branch.region_group || "coastal",
           address: branch.address,
           manager_name: branch.manager_name,
           phone: branch.phone,
+          latitude: branch.latitude ?? "",
+          longitude: branch.longitude ?? "",
+          google_maps_url: branch.google_maps_url ?? "",
+          arrival_guide: branch.arrival_guide ?? "",
           status: branch.status,
           amenities: normalizeAmenityList(branch.amenities),
           description: branch.description ?? "",
@@ -147,9 +190,16 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
       : {
           resort_id: resorts[0]?.id ?? "",
           name: "",
+          city: "",
+          slug: "",
+          region_group: "coastal",
           address: "",
           manager_name: "",
           phone: "",
+          latitude: "",
+          longitude: "",
+          google_maps_url: "",
+          arrival_guide: "",
           status: "active",
           amenities: [],
           description: "",
@@ -157,6 +207,7 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
         }
   );
   const [saving, setSaving] = useState(false);
+  const [resolvingGeoUrl, setResolvingGeoUrl] = useState(false);
   const [errs, setErrs] = useState({});
 
   const validate = () => {
@@ -164,6 +215,14 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
     if (!form.name.trim()) e.name = "Branch name is required.";
     if (!form.address.trim()) e.address = "Address is required.";
     if (form.phone && !/^[0-9+\-\s]{6,20}$/.test(form.phone)) e.phone = "Phone number is invalid.";
+    const latCheck = validateLatitude(form.latitude);
+    const lngCheck = validateLongitude(form.longitude);
+    if (!latCheck.ok) e.latitude = latCheck.message;
+    if (!lngCheck.ok) e.longitude = lngCheck.message;
+    if (latCheck.value == null || lngCheck.value == null) {
+      e._ =
+        "GPS coordinates are required. Paste a Google Maps link or set the pin on the map.";
+    }
     setErrs(e);
     return !Object.keys(e).length;
   };
@@ -186,6 +245,40 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
   const set = (key) => (e) => {
     setForm(f => ({ ...f, [key]: e.target.value }));
     setErrs(p => ({ ...p, [key]: undefined }));
+  };
+
+  const handlePickerCoords = ({ latitude, longitude }) => {
+    setForm((f) => ({
+      ...f,
+      latitude: latitude ?? f.latitude,
+      longitude: longitude ?? f.longitude,
+    }));
+  };
+
+  const handleGoogleMapsUrlChange = async (e) => {
+    const url = e.target.value.trim();
+    setForm((f) => ({ ...f, google_maps_url: url }));
+    if (!url) return;
+
+    setResolvingGeoUrl(true);
+    try {
+      const extracted = await parseAndResolveGoogleUrl(url);
+      if (!extracted) return;
+      const { latitude, longitude } = normalizeLatLngPair(
+        extracted.latitude,
+        extracted.longitude
+      );
+      if (latitude == null || longitude == null) return;
+      setForm((f) => ({
+        ...f,
+        google_maps_url: url,
+        latitude,
+        longitude,
+      }));
+      message.success(`Verified GPS: ${latitude}, ${longitude}`);
+    } finally {
+      setResolvingGeoUrl(false);
+    }
   };
 
   const inputCls = (key) => `w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 ${errs[key] ? "border-red-400 focus:ring-red-400/40" : "focus:ring-[#FF6B00]/30 " + (dark ? "border-gray-600" : "border-[#D9E2EC]")
@@ -232,10 +325,60 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
                 <option value="maintenance">Maintenance</option>
               </select>
             </div>
+            <div>
+              <label className={labelCls}>City / Province</label>
+              <input value={form.city} onChange={set("city")} className={inputCls("city")} placeholder="Mondulkiri, Siem Reap…" />
+            </div>
+            <div>
+              <label className={labelCls}>URL slug</label>
+              <input value={form.slug} onChange={set("slug")} className={inputCls("slug")} placeholder="solara-mondulkiri" />
+            </div>
+            <div>
+              <label className={labelCls}>Region group</label>
+              <select
+                value={form.region_group}
+                onChange={set("region_group")}
+                className={inputCls("region_group")}
+              >
+                {BRANCH_REGION_GROUP_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="md:col-span-2">
               <label className={labelCls}>Address <span className="text-red-500">*</span></label>
               <input value={form.address} onChange={set("address")} className={inputCls("address")} />
               {errMsg("address")}
+            </div>
+            <div className="md:col-span-2">
+              <label className={labelCls}>Google Maps link</label>
+              <input
+                value={form.google_maps_url}
+                onChange={handleGoogleMapsUrlChange}
+                disabled={resolvingGeoUrl}
+                className={inputCls("google_maps_url")}
+                placeholder="https://maps.google.com/?q=… or maps.app.goo.gl short link"
+              />
+              <p className={`text-xs mt-1.5 ${dark ? "text-gray-500" : "text-[#829AB1]"}`}>
+                Paste a Google Maps URL to auto-fill coordinates, or set the pin on the map below.
+              </p>
+            </div>
+            <div className="md:col-span-2">
+              <AdminLeafletPicker
+                value={{ latitude: form.latitude, longitude: form.longitude }}
+                onChange={handlePickerCoords}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className={labelCls}>Arrival & transfer guide</label>
+              <textarea
+                value={form.arrival_guide}
+                onChange={set("arrival_guide")}
+                className={textareaCls("arrival_guide")}
+                rows={3}
+              />
             </div>
             <div>
               <label className={labelCls}>Manager Name</label>
@@ -297,7 +440,7 @@ function BranchModal({ branch, resorts, onClose, onSaved, dark }) {
 
 export default function Branch() {
   const dark = useDarkMode();
-  const { resorts, refreshBranches } = useCatalogData({ autoFetch: false });
+  const { resorts } = useCatalogData({ autoFetch: false });
 
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -325,7 +468,8 @@ export default function Branch() {
 
   const onBranchSaved = () => {
     load();
-    refreshBranches();
+    refreshCatalogAfterMutation();
+    useBranchStore.getState().fetchBranches();
   };
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -376,8 +520,6 @@ export default function Branch() {
   const pageNum = (active) => active
     ? "w-8 h-8 rounded-[8px] text-xs font-semibold bg-[#FF6B00] text-white"
     : `w-8 h-8 rounded-lg text-xs font-medium transition-colors ${dark ? "hover:bg-gray-700 text-gray-400" : "hover:bg-[#F5F8FC] text-[#486581]"}`;
-  const actionBtn = `inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium ${dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-[#FFF3E8] text-[#FF6B00] hover:bg-orange-100"
-    }`;
 
   const handleDelete = async () => {
     if (!confirm) return;
@@ -387,7 +529,8 @@ export default function Branch() {
     setConfirm(null);
     if (!res?.errors) {
       load();
-      refreshBranches();
+      refreshCatalogAfterMutation();
+      useBranchStore.getState().fetchBranches();
     }
   };
 
@@ -439,7 +582,7 @@ export default function Branch() {
 
         {/* ── Table ── */}
         <div className="overflow-x-auto">
-          <table className={`min-w-full divide-y ${divider}`}>
+          <table className={`min-w-[72rem] w-full divide-y ${divider}`}>
             <thead className={thead}>
               <tr>
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider w-12 ${thText}`}>#</th>
@@ -449,7 +592,11 @@ export default function Branch() {
                 <HeadCell col="phone" label="Phone" />
                 <HeadCell col="resort" label="Resort" />
                 <HeadCell col="status" label="Status" />
-                <th className={`px-4 py-3 text-center text-xs font-medium uppercase tracking-wider ${thText}`}>Action</th>
+                <th
+                  className={`sticky right-0 z-20 px-4 py-3 text-center text-xs font-medium uppercase tracking-wider w-[1%] whitespace-nowrap shadow-[-6px_0_12px_-8px_rgba(0,0,0,0.25)] ${thead} ${thText}`}
+                >
+                  Action
+                </th>
               </tr>
             </thead>
             <tbody className={`${tbody} divide-y`}>
@@ -457,8 +604,10 @@ export default function Branch() {
                 <tr><td colSpan={8} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
               ) : pageItems.length === 0 ? (
                 <tr><td colSpan={8} className={`py-16 text-center text-sm ${subText}`}>No branches found</td></tr>
-              ) : pageItems.map((branch, idx) => (
-                <tr key={branch.id} className={`transition-colors ${rowHover}`}>
+              ) : pageItems.map((branch, idx) => {
+                const isProtected = isBranchProtectedFromDelete(branch);
+                return (
+                <tr key={branch.id} className={`group transition-colors ${rowHover}`}>
                   <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>
                     {(page - 1) * PAGE_SIZE + idx + 1}
                   </td>
@@ -480,18 +629,59 @@ export default function Branch() {
                   <td className="px-6 py-4 whitespace-nowrap">
                     <BadgeWithDot status={branch.status} dark={dark} />
                   </td>
-                  <td className="px-4 py-4">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <Button onClick={() => setEditing(branch)} className={actionBtn}>
-                        <MdEdit size={14} /> Edit
-                      </Button>
-                      <Button onClick={() => setConfirm({ branch, loading: false })} className={actionBtn}>
-                        <MdDelete size={14} /> Delete
-                      </Button>
+                  <td
+                    className={`sticky right-0 z-10 px-4 py-4 align-middle whitespace-nowrap shadow-[-6px_0_12px_-8px_rgba(0,0,0,0.25)] ${
+                      dark ? "bg-gray-800 group-hover:bg-gray-700/50" : "bg-white group-hover:bg-[#F5F8FC]"
+                    }`}
+                  >
+                    <div className={ACTION_CLUSTER_CLS}>
+                      <button
+                        type="button"
+                        onClick={() => setEditing(branch)}
+                        title="Edit operational details, contacts, and GPS location"
+                        className={ACTION_EDIT_CLS}
+                      >
+                        <MdEdit size={14} className="shrink-0" aria-hidden />
+                        Edit Info
+                      </button>
+                      <Link
+                        to={`/manager/resort?tab=branch_editor&branch_id=${branch.id}`}
+                        title="Manage hero cover, gallery photos, and bilingual landing page story"
+                        className={ACTION_MEDIA_CLS}
+                      >
+                        <MdAutoAwesome size={14} className="shrink-0" aria-hidden />
+                        Page &amp; Media
+                      </Link>
+                      <a
+                        href={guestBranchLiveUrl(branch)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="View branch page on guest website"
+                        className={ACTION_ICON_CLS}
+                      >
+                        <MdOpenInNew size={16} aria-hidden />
+                        <span className="sr-only">View Live</span>
+                      </a>
+                      <span title={isProtected ? "Main branch cannot be deleted" : "Delete branch"} className="inline-flex shrink-0">
+                        <button
+                          type="button"
+                          disabled={isProtected}
+                          onClick={() => !isProtected && setConfirm({ branch, loading: false })}
+                          className={`${ACTION_DELETE_CLS} ${
+                            isProtected
+                              ? "text-rose-500 opacity-30 cursor-not-allowed pointer-events-none"
+                              : "text-rose-500 hover:text-rose-600 hover:bg-rose-500/10"
+                          }`}
+                        >
+                          <MdDelete size={16} aria-hidden />
+                          <span className="sr-only">Delete</span>
+                        </button>
+                      </span>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

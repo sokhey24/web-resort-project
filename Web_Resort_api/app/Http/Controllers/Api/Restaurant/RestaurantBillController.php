@@ -16,7 +16,13 @@ class RestaurantBillController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $bills = $this->scopedBillsQuery($request)->with('order')->get();
+        $bills = $this->scopedBillsQuery($request)->with([
+            'order.user:id,name,email,phone',
+            'order.orderItems.menuItem:id,name,price',
+            'order.restaurantTable:id,table_number',
+            'order.booking.rooms:id,room_number',
+            'order.branch:id,name',
+        ])->orderByDesc('created_at')->get();
 
         return response()->json($bills);
     }
@@ -25,7 +31,13 @@ class RestaurantBillController extends Controller
     {
         $this->assertBillAccessible($request, $restaurantBill);
 
-        return response()->json($restaurantBill->load('order'));
+        return response()->json($restaurantBill->load([
+            'order.user:id,name,email,phone',
+            'order.orderItems.menuItem:id,name,price',
+            'order.restaurantTable:id,table_number',
+            'order.booking.rooms:id,room_number',
+            'order.branch:id,name',
+        ]));
     }
 
     public function store(Request $request): JsonResponse

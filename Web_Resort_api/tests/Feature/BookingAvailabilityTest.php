@@ -137,4 +137,44 @@ class BookingAvailabilityTest extends TestCase
         $this->attachBooking('2026-09-20', '2026-09-25', 'confirmed');
         $this->assertTrue($this->overlaps('2026-09-18', '2026-09-28'));
     }
+
+    public function test_staff_pending_booking_blocks_room_availability(): void
+    {
+        $checkIn = Carbon::parse('2026-09-20')->startOfDay();
+        $checkOut = Carbon::parse('2026-09-25')->startOfDay();
+        $booking = $this->attachBooking('2026-09-20', '2026-09-25', 'pending');
+        $this->assertNull($booking->hold_expires_at);
+
+        $svc = app(BookingService::class);
+        $busyIds = $svc->busyRoomIds($checkIn, $checkOut);
+
+        $this->assertContains($this->room->id, $busyIds);
+        $this->assertTrue($this->overlaps('2026-09-22', '2026-09-24'));
+    }
+
+    public function test_pending_with_active_hold_blocks_overlap(): void
+    {
+        $booking = $this->attachBooking('2026-09-20', '2026-09-25', 'pending');
+        $booking->update(['hold_expires_at' => now()->addSeconds(30)]);
+        $this->assertTrue($this->overlaps('2026-09-22', '2026-09-24'));
+    }
+
+    public function test_pending_with_expired_hold_does_not_block(): void
+    {
+        $booking = $this->attachBooking('2026-09-20', '2026-09-25', 'pending');
+        $booking->update(['hold_expires_at' => now()->subHour()]);
+        $this->assertFalse($this->overlaps('2026-09-22', '2026-09-24'));
+    }
+
+    public function test_reserved_operational_room_is_rejected_on_booking_assert(): void
+    {
+        $this->room->update(['status' => 'reserved']);
+        $svc = app(BookingService::class);
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $svc->assertRoomsAvailable(
+            [$this->room->id],
+            Carbon::parse('2026-09-22'),
+            Carbon::parse('2026-09-24')
+        );
+    }
 }

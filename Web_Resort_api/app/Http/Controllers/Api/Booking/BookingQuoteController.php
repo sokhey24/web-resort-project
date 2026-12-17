@@ -34,33 +34,20 @@ class BookingQuoteController extends Controller
         $nights = max(1, (int) $checkIn->diffInDays($checkOut));
 
         $roomIds = array_values(array_unique(array_map('intval', $data['room_ids'])));
-        $rooms = Room::with('roomType')->whereIn('id', $roomIds)->get();
-
-        if ($rooms->count() !== count($roomIds)) {
-            throw ValidationException::withMessages(['room_ids' => ['One or more rooms were not found.']]);
-        }
-
-        if ($rooms->pluck('resort_id')->unique()->count() > 1) {
-            throw ValidationException::withMessages(['room_ids' => ['All rooms must belong to the same resort.']]);
-        }
-
-        if ($rooms->pluck('branch_id')->filter()->unique()->count() > 1) {
-            throw ValidationException::withMessages(['room_ids' => ['All rooms must belong to the same branch.']]);
-        }
-
-        $branchId = (int) $data['branch_id'];
-        foreach ($rooms as $room) {
-            if ($room->branch_id && (int) $room->branch_id !== $branchId) {
-                throw ValidationException::withMessages([
-                    'room_ids' => ["Room {$room->room_number} is not located at the selected branch."],
-                ]);
-            }
-        }
+        $selection = $this->bookings->resolveBookingRoomSelection(
+            $roomIds,
+            null,
+            ! empty($data['branch_id']) ? (int) $data['branch_id'] : null,
+        );
+        $rooms = $selection['rooms'];
+        $branchId = $selection['branch_id'];
 
         $this->assertOccupancyFits($rooms, (int) ($data['adults'] ?? 1), (int) ($data['children'] ?? 0));
 
+        $ignoreBookingId = isset($data['exclude_booking_id']) ? (int) $data['exclude_booking_id'] : null;
+
         // Same availability rules the booking itself will enforce.
-        $this->bookings->assertRoomsAvailable($roomIds, $checkIn, $checkOut);
+        $this->bookings->assertRoomsAvailable($roomIds, $checkIn, $checkOut, $ignoreBookingId);
 
         $coupon = null;
         if (! empty($data['coupon_code'])) {
@@ -68,24 +55,55 @@ class BookingQuoteController extends Controller
             foreach ($rooms as $room) {
                 $netCents += (int) round(((float) $this->pricing->roomLine($room, $nights)['net_subtotal']) * 100);
             }
-            $coupon = $this->coupons->resolve($data['coupon_code'], $netCents);
+            $coupon = $this->coupons->resolve(
+                $data['coupon_code'],
+                $netCents,
+                'rooms',
+                $branchId,
+                $request->user()?->id
+            );
         }
 
-        $quote = $this->pricing->quoteStay($rooms, $nights, ['coupon' => $coupon]);
+        $quoteOptions = ['coupon' => $coupon] + $this->staffChargeOverrides($data, $request->user());
+
+        $quote = $this->pricing->quoteStay($rooms, $nights, $quoteOptions);
 
         return response()->json([
             'data' => $quote + [
-                'resort_id' => (int) $rooms->first()->resort_id,
-                'branch_id' => (int) ($rooms->first()->branch_id ?? $data['branch_id'] ?? 0) ?: null,
+                'resort_id' => $selection['resort_id'],
+                'branch_id' => $branchId,
                 'check_in' => $checkIn->toDateString(),
                 'check_out' => $checkOut->toDateString(),
                 'adults' => (int) ($data['adults'] ?? 1),
                 'children' => (int) ($data['children'] ?? 0),
                 'currency' => 'USD',
-                'tax_rate' => $this->pricing->taxRate(),
-                'service_charge_rate' => $this->pricing->serviceChargeRate(),
+                'tax_rate' => $quote['effective_tax_rate'] ?? $this->pricing->taxRate(),
+                'service_charge_rate' => $quote['effective_service_charge_rate'] ?? $this->pricing->serviceChargeRate(),
             ],
         ]);
+    }
+
+    /**
+     * @return array{tax_amount?: mixed, service_charge_amount?: mixed}
+     */
+    protected function staffChargeOverrides(array $data, $user): array
+    {
+        if (! $user || $user->isGuestAccount()) {
+            return [];
+        }
+        if (! $user->isAdmin()) {
+            return [];
+        }
+
+        $overrides = [];
+        if (array_key_exists('tax_amount', $data) && $data['tax_amount'] !== null) {
+            $overrides['tax_amount'] = $data['tax_amount'];
+        }
+        if (array_key_exists('service_charge_amount', $data) && $data['service_charge_amount'] !== null) {
+            $overrides['service_charge_amount'] = $data['service_charge_amount'];
+        }
+
+        return $overrides;
     }
 
     protected function assertOccupancyFits($rooms, int $adults, int $children): void

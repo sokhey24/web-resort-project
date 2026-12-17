@@ -6,6 +6,7 @@ import { BrandLogo } from '../../components/brand/BrandLogo.jsx';
 import { Input } from '../../components/ui/Input.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { resolveSafeInternalPath } from '../../util/safeRedirect.js';
+import { AuthPortalLayout } from '../../components/auth/AuthPortalLayout.jsx';
 
 export const RegisterPage = () => {
   const navigate = useNavigate();
@@ -81,6 +82,14 @@ export const RegisterPage = () => {
       return;
     }
 
+    if (result.requiresVerification) {
+      navigate('/verify-email', {
+        replace: true,
+        state: { email: result.email ?? email, justRegistered: true },
+      });
+      return;
+    }
+
     const afterLogin = '/';
     navigate(`/login?next=${encodeURIComponent(afterLogin)}`, {
       replace: true,
@@ -89,8 +98,8 @@ export const RegisterPage = () => {
   };
 
   return (
-    <div className="min-h-screen pt-28 pb-16 flex items-center justify-center px-4 sm:px-6 lg:px-8 bg-bg">
-      <div className="w-full max-w-md bg-surface border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
+    <AuthPortalLayout>
+      <div className="w-full max-w-md bg-surface/95 backdrop-blur-sm border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
         <div className="flex justify-center">
           <BrandLogo asLink={false} imgClassName="h-12 w-12 object-contain" />
         </div>
@@ -175,13 +184,62 @@ export const RegisterPage = () => {
           <div className="flex items-start gap-2 pt-1">
             <input
               type="checkbox"
-              id="terms"
+              id="agreeTerms"
               checked={agree}
               onChange={(e) => setAgree(e.target.checked)}
               className="mt-0.5 accent-gold"
             />
-            <label htmlFor="terms" className="text-[11px] text-muted leading-tight cursor-pointer">
-              {t('auth.termsAgree', 'I agree to the Solara Terms of Hospitality and Privacy Charter.')}
+            <label
+              htmlFor="agreeTerms"
+              className="text-[11px] text-muted leading-relaxed cursor-pointer select-none"
+            >
+              {language === 'km' ? (
+                <>
+                  ខ្ញុំបានអាន និងយល់ព្រមតាម{' '}
+                  <Link
+                    to="/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-gold hover:text-gold-light underline underline-offset-2"
+                  >
+                    {t('footer.terms', 'លក្ខខណ្ឌប្រើប្រាស់')}
+                  </Link>{' '}
+                  និង{' '}
+                  <Link
+                    to="/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-gold hover:text-gold-light underline underline-offset-2"
+                  >
+                    {t('footer.privacy', 'គោលការណ៍ឯកជនភាព')}
+                  </Link>
+                </>
+              ) : (
+                <>
+                  I agree to the{' '}
+                  <Link
+                    to="/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-gold hover:text-gold-light underline underline-offset-2"
+                  >
+                    {t('footer.terms', 'Terms & Conditions')}
+                  </Link>{' '}
+                  and{' '}
+                  <Link
+                    to="/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-gold hover:text-gold-light underline underline-offset-2"
+                  >
+                    {t('footer.privacy', 'Privacy Policy')}
+                  </Link>
+                </>
+              )}
             </label>
           </div>
 
@@ -210,6 +268,6 @@ export const RegisterPage = () => {
           </p>
         </div>
       </div>
-    </div>
+    </AuthPortalLayout>
   );
 };

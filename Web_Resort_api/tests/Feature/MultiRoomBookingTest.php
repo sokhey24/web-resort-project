@@ -122,7 +122,7 @@ class MultiRoomBookingTest extends TestCase
             'check_in' => '2028-06-02',
             'check_out' => '2028-06-04',
             'adults' => 2,
-        ])->assertStatus(422);
+        ])->assertStatus(409);
     }
 
     public function test_single_room_booking_still_works(): void

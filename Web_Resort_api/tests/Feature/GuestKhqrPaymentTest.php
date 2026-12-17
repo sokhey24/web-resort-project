@@ -30,7 +30,7 @@ class GuestKhqrPaymentTest extends TestCase
         return $user;
     }
 
-    protected function bookingFor(User $user): Booking
+    protected function bookingFor(User $user, float $price = 100): Booking
     {
         $resort = Resort::create(['name' => 'R', 'slug' => 'r', 'address' => 'a', 'city' => 'c']);
         $type = RoomType::create([
@@ -43,7 +43,7 @@ class GuestKhqrPaymentTest extends TestCase
             'resort_id' => $resort->id,
             'room_type_id' => $type->id,
             'room_number' => 'K-1',
-            'price_per_night' => 100,
+            'price_per_night' => $price,
             'status' => 'available',
         ]);
 
@@ -85,6 +85,39 @@ class GuestKhqrPaymentTest extends TestCase
         );
     }
 
+    public function test_khqr_payment_expiry_matches_booking_hold(): void
+    {
+        config(['booking.checkout_hold_seconds' => 180]);
+
+        $user = $this->customer();
+        $booking = $this->bookingFor($user);
+
+        $mock = Mockery::mock(BakongKhqrService::class);
+        $mock->shouldReceive('generate')
+            ->once()
+            ->andReturn(['qr' => 'QR-DATA', 'md5' => 'a1b2c3d4e5f6789012345678901234ab']);
+        $this->app->instance(BakongKhqrService::class, $mock);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/khqr", [
+            'gateway' => 'aba-khqr',
+        ])->assertCreated();
+
+        $booking->refresh();
+        $payment = Payment::where('booking_id', $booking->id)->latest('id')->first();
+
+        $this->assertNotNull($booking->hold_expires_at);
+        $this->assertNotNull($payment->expires_at);
+        $this->assertSame(
+            $booking->hold_expires_at->toDateTimeString(),
+            $payment->expires_at->toDateTimeString()
+        );
+        // Carbon 3: diffInSeconds() is signed (from the receiver to the argument).
+        $remaining = max(0, (int) now()->diffInSeconds($booking->hold_expires_at, false));
+        $this->assertGreaterThanOrEqual(170, $remaining);
+        $this->assertLessThanOrEqual(181, $remaining);
+    }
+
     public function test_verify_settles_payment_and_clears_balance(): void
     {
         $user = $this->customer();
@@ -110,7 +143,10 @@ class GuestKhqrPaymentTest extends TestCase
         Sanctum::actingAs($user);
         $paymentId = $this->postJson("/api/customer/bookings/{$booking->id}/khqr")
             ->assertCreated()
+            ->assertJsonPath('data.qr_payload', 'QR-DATA')
             ->json('data.id');
+
+        $this->assertFalse($booking->fresh()->has_verified_payment);
 
         $this->postJson("/api/customer/payments/{$paymentId}/khqr/verify")
             ->assertOk()
@@ -118,6 +154,8 @@ class GuestKhqrPaymentTest extends TestCase
 
         $booking->refresh();
         $this->assertSame(0.0, (float) $booking->balance_due);
+        $this->assertTrue($booking->has_verified_payment);
+        $this->assertSame('confirmed', $booking->status);
     }
 
     public function test_verify_settles_when_bakong_paid_after_qr_ttl(): void
@@ -158,7 +196,10 @@ class GuestKhqrPaymentTest extends TestCase
 
     public function test_verify_stays_pending_during_grace_after_qr_ttl(): void
     {
-        config(['services.bakong.verify_grace_seconds' => 300]);
+        config([
+            'booking.grace_period_seconds' => 300,
+            'services.bakong.verify_grace_seconds' => 300,
+        ]);
         $user = $this->customer();
         $booking = $this->bookingFor($user);
 
@@ -246,6 +287,26 @@ class GuestKhqrPaymentTest extends TestCase
         $this->assertSame('failed', Payment::findOrFail($paymentId)->status);
         $booking->refresh();
         $this->assertGreaterThan(0, (float) $booking->balance_due);
+    }
+
+    public function test_zero_total_booking_is_auto_confirmed_and_rejects_khqr(): void
+    {
+        $user = $this->customer();
+        $booking = $this->bookingFor($user, 0);
+
+        $this->assertEqualsWithDelta(0.0, (float) $booking->total_amount, 0.009);
+        $this->assertSame('confirmed', $booking->status);
+        $this->assertEqualsWithDelta(0.0, (float) $booking->balance_due, 0.009);
+        $this->assertNull($booking->hold_expires_at);
+        $this->assertDatabaseHas('booking_status_logs', [
+            'booking_id' => $booking->id,
+            'new_status' => 'confirmed',
+        ]);
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/customer/bookings/{$booking->id}/khqr")
+            ->assertStatus(422)
+            ->assertJsonPath('errors.amount.0', 'This booking is complimentary and does not require payment.');
     }
 
     protected function tearDown(): void

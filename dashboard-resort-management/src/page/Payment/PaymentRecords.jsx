@@ -17,37 +17,204 @@
  *  - Audit log: logged on backend per action
  */
 
-import { useState, useEffect } from "react";
-import { Spin, Button, message } from "antd";
-import { MdVisibility, MdDelete } from "react-icons/md";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Spin, Button, message, Dropdown } from "antd";
+import { CaretDownOutlined, CaretUpOutlined, EllipsisOutlined } from "@ant-design/icons";
 import { useDarkMode }   from "../../util/DarkModeContext";
-import { request }       from "../../util/request";
+import { request, isRequestAborted } from "../../util/request";
 import usePermission      from "../../util/usePermission";
 import useCatalogData from "../../hooks/useCatalogData";
-import { useCatalogStore } from "../../store/CatalogStore";
-import { ActionDropdown } from "./PaymentDetailModal";
+import { useBranchStore } from "../../store/useBranchStore";
 import PaymentFiltersBar from "./PaymentFiltersBar";
 import PaymentActionModals from "./PaymentActionModals";
+import ReconcilePaymentDialog from "./ReconcilePaymentDialog";
+import RefundConfirmDialog from "./RefundConfirmDialog";
+import { usePaymentReceipt } from "../../hooks/usePaymentReceipt";
 import {
   PAY_PAGE_SIZE,
+  PAY_STATUS,
+  PAYMENT_STATUS_META,
+  effectivePaymentStatus,
+  paymentIsRefundable,
   fmtAmt, methodLabel, roomSummary, bookingCode, orderCode, tableSummary, venueName, sourceLabel, buildPaymentQuery,
   asList, paginationFrom,
 } from "./paymentHelpers";
 
-const STATUS_MAP = {
-  paid:       { light: "bg-green-100 text-green-700",    dark: "bg-green-900/40 text-green-400" },
-  pending:    { light: "bg-yellow-100 text-yellow-700",  dark: "bg-yellow-900/40 text-yellow-400" },
-  partial:    { light: "bg-blue-100 text-blue-700",      dark: "bg-blue-900/40 text-blue-400" },
-  refunded:   { light: "bg-orange-100 text-orange-700",  dark: "bg-orange-900/40 text-orange-400" },
-  cancelled:  { light: "bg-gray-100 text-gray-600",      dark: "bg-gray-700 text-gray-400" },
-  failed:     { light: "bg-red-100 text-red-700",        dark: "bg-red-900/40 text-red-400" },
+function PaymentRowActions({
+  payment,
+  dark,
+  canDelete,
+  canReconcile,
+  onView,
+  onReconcile,
+  onDelete,
+  onRefunded,
+}) {
+  const { can } = usePermission();
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundBusy, setRefundBusy] = useState(false);
+  const { pdfBusy, generatePdf } = usePaymentReceipt();
+  const needsReconcile = effectivePaymentStatus(payment) === PAY_STATUS.RECONCILIATION_NEEDED;
+  const showReconcile = needsReconcile && canReconcile;
+
+  const menuItems = useMemo(() => {
+    const items = [];
+    if (can("payments.print")) {
+      items.push({ key: "print", label: "Print Receipt" });
+    }
+    if (can("payments.pdf")) {
+      items.push({ key: "download", label: "Download PDF" });
+    }
+    if (paymentIsRefundable(payment) && can("payments.refund")) {
+      items.push({ key: "refund", label: "Issue Refund" });
+    }
+    if (canDelete && can("payments.delete")) {
+      items.push({ key: "delete", label: "Delete Record", danger: true });
+    }
+    return items;
+  }, [payment, can, canDelete]);
+
+  const onMenuClick = async ({ key }) => {
+    if (key === "print") {
+      onView(payment, "print");
+      return;
+    }
+    if (key === "download") {
+      await generatePdf(payment.id, payment.payment_id, {
+        download: true,
+        messageKey: "pdf_row",
+      });
+      return;
+    }
+    if (key === "refund") {
+      if (paymentIsRefundable(payment)) setRefundOpen(true);
+      return;
+    }
+    if (key === "delete") {
+      onDelete(payment);
+    }
+  };
+
+  const submitRefund = async ({ refund_amount, reason }) => {
+    setRefundBusy(true);
+    message.loading({ content: "Processing refund…", key: "refund_row" });
+    const res = await request(`admin/payments/${payment.id}/refund`, "post", { refund_amount, reason });
+    setRefundBusy(false);
+    if (res?.errors) {
+      message.error({ content: res.errors.message ?? "Refund failed.", key: "refund_row" });
+      return;
+    }
+    message.success({ content: "Refund processed.", key: "refund_row" });
+    setRefundOpen(false);
+    onRefunded?.();
+  };
+
+  const viewBtnCls = dark
+    ? "bg-blue-900/40 text-blue-400 hover:!bg-blue-900/70 border-0"
+    : "bg-blue-50 text-blue-600 hover:!bg-blue-100 border-0";
+  const reconcileBtnCls = dark
+    ? "bg-amber-900/40 text-amber-300 hover:!bg-amber-900/70 border border-amber-700"
+    : "bg-amber-50 text-amber-800 hover:!bg-amber-100 border border-amber-200";
+
+  return (
+    <>
+      <div className="flex flex-nowrap items-center justify-center gap-1 max-w-[240px] mx-auto">
+        <Button
+          type="default"
+          size="small"
+          onClick={() => onView(payment)}
+          className={`shrink-0 !text-xs font-medium whitespace-nowrap ${viewBtnCls}`}
+        >
+          View / មើល
+        </Button>
+        {showReconcile && (
+          <Button
+            type="default"
+            size="small"
+            onClick={() => onReconcile(payment)}
+            className={`shrink-0 !text-xs font-medium whitespace-nowrap max-xl:!px-2 ${reconcileBtnCls}`}
+          >
+            <span className="hidden xl:inline">Reconcile / ដោះស្រាយ</span>
+            <span className="xl:hidden">Reconcile</span>
+          </Button>
+        )}
+        {menuItems.length > 0 && (
+          <Dropdown
+            menu={{ items: menuItems, onClick: onMenuClick }}
+            trigger={["click"]}
+            placement="bottomRight"
+          >
+            <Button
+              type="text"
+              size="small"
+              icon={<EllipsisOutlined />}
+              loading={pdfBusy}
+              aria-label="More payment actions"
+              className={`shrink-0 ${showReconcile ? "max-xl:!hidden" : ""} ${dark ? "text-gray-400 hover:!text-gray-200" : ""}`}
+            />
+          </Dropdown>
+        )}
+      </div>
+      <RefundConfirmDialog
+        open={refundOpen}
+        payment={payment}
+        dark={dark}
+        loading={refundBusy}
+        onConfirm={submitRefund}
+        onCancel={() => !refundBusy && setRefundOpen(false)}
+      />
+    </>
+  );
+}
+
+export const STATUS_MAP = {
+  ...PAYMENT_STATUS_META,
+  reconciliation_needed: {
+    label: "Needs Reconciliation",
+    labelKm: "ការទូទាត់ត្រូវផ្ទៀងផ្ទាត់",
+    color: "amber",
+    light: "bg-amber-100 text-amber-800 border border-amber-300",
+    dark: "bg-amber-900/30 text-amber-300 border border-amber-700",
+    badgeClass: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 border border-amber-300 dark:border-amber-700",
+  },
 };
 
-export function StatusBadge({ value, dark }) {
-  const s = STATUS_MAP[value?.toLowerCase()] ?? STATUS_MAP.pending;
+function SortableTh({ label, field, sortBy, sortDir, onSort, className }) {
+  const active = sortBy === field;
   return (
-    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${dark ? s.dark : s.light}`}>
-      {value?.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) ?? "—"}
+    <th className={className}>
+      <button
+        type="button"
+        onClick={() => onSort(field)}
+        className="inline-flex items-center gap-1 uppercase tracking-wider font-medium hover:opacity-80 transition-opacity"
+      >
+        {label}
+        <span className="inline-flex flex-col text-[10px] leading-none">
+          <CaretUpOutlined className={active && sortDir === "asc" ? "text-[#FF6B00]" : "opacity-35"} />
+          <CaretDownOutlined className={active && sortDir === "desc" ? "text-[#FF6B00]" : "opacity-35"} />
+        </span>
+      </button>
+    </th>
+  );
+}
+
+function cycleSortField(field, sortBy, sortDir) {
+  if (sortBy !== field) return { sortBy: field, sortDir: "desc" };
+  if (sortDir === "desc") return { sortBy: field, sortDir: "asc" };
+  return { sortBy: null, sortDir: "desc" };
+}
+
+export function StatusBadge({ value, dark, showKm = false }) {
+  const key = value?.toLowerCase() ?? "pending";
+  const s = STATUS_MAP[key] ?? STATUS_MAP.pending;
+  const label = showKm && s.labelKm
+    ? s.labelKm
+    : (s.label ?? value?.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) ?? "—");
+  const cls = s.badgeClass ?? (dark ? s.dark : s.light);
+  return (
+    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>
+      {label}
     </span>
   );
 }
@@ -55,7 +222,11 @@ export function StatusBadge({ value, dark }) {
 // ── Main Component ─────────────────────────────────────────────
 export default function PaymentListPage({ source = "resort", title = "Payment", embedded = false }) {
   const dark = useDarkMode();
-  const selectedBranchId = useCatalogStore((s) => s.selectedBranchId);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
+  const setSelectedBranchId = useBranchStore((s) => s.setSelectedBranchId);
+  const branchScopeLocked = useBranchStore((s) => s.branchScopeLocked);
+  const branchFromUrlApplied = useRef(false);
   const { canAny, can } = usePermission();
   const isRestaurant = source === "restaurant";
   const isAll = source === "all";
@@ -63,22 +234,42 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
   const [payments,     setPayments]     = useState([]);
   const [loading,      setLoading]      = useState(true);
   const [error,        setError]        = useState(null);
-  const [filter,       setFilter]       = useState({ date: null, month: null, year: null });
-  const [searchInput,  setSearchInput]  = useState("");
-  const [search,       setSearch]       = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [methodFilter, setMethodFilter] = useState("");
-  const [resortId,     setResortId]     = useState();
+  const [filter, setFilter] = useState(() => {
+    if (embedded) {
+      return { date: null, month: null, year: null };
+    }
+    return {
+      date: searchParams.get("date") || null,
+      month: searchParams.get("month") || null,
+      year: searchParams.get("year") || null,
+    };
+  });
+  const [searchInput,  setSearchInput]  = useState(() => (embedded ? "" : (searchParams.get("search") ?? "")));
+  const [search,       setSearch]       = useState(() => (embedded ? "" : (searchParams.get("search") ?? "").trim()));
+  const [statusFilter, setStatusFilter] = useState(() => (embedded ? "all" : (searchParams.get("status") ?? "all")));
+  const [methodFilter, setMethodFilter] = useState(() => (embedded ? "" : (searchParams.get("method") ?? "")));
+  const [resortId,     setResortId]     = useState(() => {
+    if (embedded) return undefined;
+    const r = searchParams.get("resort");
+    return r ? Number(r) : undefined;
+  });
   const { resorts } = useCatalogData({ autoFetch: false });
-  const [page,         setPage]         = useState(1);
+  const [page,         setPage]         = useState(() => {
+    if (embedded) return 1;
+    const p = Number.parseInt(searchParams.get("page") ?? "1", 10);
+    return Number.isFinite(p) && p > 0 ? p : 1;
+  });
   const [perPage]      = useState(PAY_PAGE_SIZE);
   const [meta,         setMeta]         = useState({ current: 1, last: 1, total: 0, from: 0, to: 0 });
-  const [stats,        setStats]        = useState({ collected: 0, pending: 0, refunded: 0 });
+  const [stats,        setStats]        = useState({ collected: 0, pending: 0, refunded: 0, reconciliation_count: 0 });
   const [detailId,     setDetailId]     = useState(null);
   const [detailData,   setDetailData]   = useState(null);
   const [autoPrint,    setAutoPrint]    = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting,     setDeleting]     = useState(false);
+  const [reconcileTarget, setReconcileTarget] = useState(null);
+  const [sortBy, setSortBy] = useState(null);
+  const [sortDir, setSortDir] = useState("desc");
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -91,13 +282,39 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  const load = () => {
+  useEffect(() => {
+    if (embedded || branchScopeLocked || branchFromUrlApplied.current) return;
+    const branch = searchParams.get("branch");
+    if (branch) {
+      const id = Number(branch);
+      if (Number.isFinite(id)) setSelectedBranchId(id);
+    }
+    branchFromUrlApplied.current = true;
+  }, [embedded, branchScopeLocked, searchParams, setSelectedBranchId]);
+
+  useEffect(() => {
+    if (embedded) return;
+    const params = new URLSearchParams();
+    if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
+    if (search.trim()) params.set("search", search.trim());
+    if (selectedBranchId != null) params.set("branch", String(selectedBranchId));
+    if (page > 1) params.set("page", String(page));
+    if (methodFilter) params.set("method", methodFilter);
+    if (resortId != null && resortId !== "") params.set("resort", String(resortId));
+    if (filter.date) params.set("date", filter.date);
+    if (filter.month) params.set("month", filter.month);
+    if (filter.year) params.set("year", filter.year);
+    setSearchParams(params, { replace: true });
+  }, [embedded, statusFilter, search, selectedBranchId, page, methodFilter, resortId, filter, setSearchParams]);
+
+  const load = useCallback(({ signal } = {}) => {
     setLoading(true);
     setError(null);
     const qs = buildPaymentQuery({
-      page, perPage, search, status: statusFilter, method: methodFilter, resortId, branchId: selectedBranchId, filter, source,
+      page, perPage, search, status: statusFilter, method: methodFilter, resortId, branchId: selectedBranchId, filter, source, sortBy, sortDir,
     });
-    return request(`admin/payments?${qs}`, "get").then((res) => {
+    return request(`admin/payments?${qs}`, "get", {}, { signal }).then((res) => {
+      if (isRequestAborted(res)) return;
       if (res?.errors) {
         setPayments([]);
         setError(res.errors.message ?? "Unable to load payments.");
@@ -108,17 +325,32 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
       }
       setLoading(false);
     });
-  };
+  }, [page, perPage, search, statusFilter, methodFilter, resortId, selectedBranchId, filter, source, sortBy, sortDir]);
 
-  useEffect(() => { load(); }, [page, perPage, search, statusFilter, methodFilter, resortId, selectedBranchId, filter, source]);
+  useEffect(() => {
+    const controller = new AbortController();
+    load({ signal: controller.signal });
+    return () => controller.abort();
+  }, [load]);
+
+  const handleSortColumn = (field) => {
+    const next = cycleSortField(field, sortBy, sortDir);
+    setSortBy(next.sortBy);
+    setSortDir(next.sortDir);
+    setPage(1);
+  };
 
   const handleFilter = (f) => { setFilter(f); setPage(1); };
 
   const totalCollected = stats.collected;
   const totalPending   = stats.pending;
   const totalRefunded  = stats.refunded;
+  const reconciliationCount = stats.reconciliation_count ?? 0;
+  const reconciliationQueueActive = statusFilter === PAY_STATUS.RECONCILIATION_NEEDED;
   const canView = canAny("payments.view", "resort.payments.view", "restaurant.billing.view", "admin.reports.view");
-  const canDelete = can("admin.reports.view");
+  // Deleting is a financial mutation: read-only reporting roles (admin.reports.view) must not get it.
+  const canDelete = can("payments.delete");
+  const canReconcile = can("payments.reconcile");
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
@@ -192,7 +424,12 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
       <PaymentFiltersBar
         dark={dark}
         loading={loading}
-        stats={{ collected: totalCollected, pending: totalPending, refunded: totalRefunded }}
+        stats={{ collected: totalCollected, pending: totalPending, refunded: totalRefunded, reconciliation_count: reconciliationCount }}
+        reconciliationQueueActive={reconciliationQueueActive}
+        onReconciliationQueueToggle={() => {
+          setStatusFilter((prev) => (prev === PAY_STATUS.RECONCILIATION_NEEDED ? "all" : PAY_STATUS.RECONCILIATION_NEEDED));
+          setPage(1);
+        }}
         filter={filter}
         onFilterChange={handleFilter}
         tableTitle={tableTitle}
@@ -219,10 +456,10 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Guest</th>
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>{isRestaurant ? "Restaurant" : "Resort"}</th>
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>{isRestaurant ? "Table" : isAll ? "Room / Table" : "Room(s)"}</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Amount</th>
+                <SortableTh label="Amount" field="amount" sortBy={sortBy} sortDir={sortDir} onSort={handleSortColumn} className={`px-4 py-3 text-left text-xs ${thText}`} />
                 <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Method</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Status</th>
-                <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Date</th>
+                <SortableTh label="Status" field="status" sortBy={sortBy} sortDir={sortDir} onSort={handleSortColumn} className={`px-4 py-3 text-left text-xs ${thText}`} />
+                <SortableTh label="Date" field="paid_at" sortBy={sortBy} sortDir={sortDir} onSort={handleSortColumn} className={`px-4 py-3 text-left text-xs ${thText}`} />
                 {/* <th className={`px-4 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Txn ID</th> */}
                 <th className={`px-4 py-3 text-center text-xs font-medium uppercase tracking-wider ${thText}`}>Action</th>
               </tr>
@@ -289,7 +526,7 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
                   </td>
                   <td className={`px-4 py-3 text-sm ${cellText}`}>{methodLabel(p.payment_method ?? p.method)}</td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    <StatusBadge value={p.status} dark={dark} />
+                    <StatusBadge value={effectivePaymentStatus(p)} dark={dark} />
                   </td>
                   <td className={`px-4 py-3 text-sm whitespace-nowrap ${cellText}`}>
                     {p.paid_at
@@ -299,36 +536,18 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
                       : "—"}
                   </td>
                   {/* <td className={`px-4 py-3 text-xs font-mono ${cellMuted}`}>{p.transaction_id ?? "—"}</td> */}
-                  <td className="px-4 py-3 text-center">
+                  <td className="px-4 py-3 text-center whitespace-nowrap min-w-[140px]">
                     {canView ? (
-                      <div className="flex items-center justify-center gap-1.5">
-                        <Button
-                          type="button"
-                          onClick={() => openView(p)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                            dark
-                              ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70"
-                              : "bg-blue-50 text-blue-600 hover:bg-blue-100"
-                          }`}
-                        >
-                          <MdVisibility size={14} /> View
-                        </Button>
-                        {canDelete && (
-                          <Button
-                            type="button"
-                            onClick={() => setDeleteTarget(p)}
-                            aria-label={`Delete payment ${p.payment_id ?? p.id}`}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                              dark
-                                ? "bg-red-900/40 text-red-400 hover:bg-red-900/70"
-                                : "bg-red-50 text-red-600 hover:bg-red-100"
-                            }`}
-                          >
-                            <MdDelete size={14} /> Delete
-                          </Button>
-                        )}
-                        <ActionDropdown payment={p} dark={dark} onView={openView} onRefunded={load} />
-                      </div>
+                      <PaymentRowActions
+                        payment={p}
+                        dark={dark}
+                        canDelete={canDelete}
+                        canReconcile={canReconcile}
+                        onView={openView}
+                        onReconcile={setReconcileTarget}
+                        onDelete={setDeleteTarget}
+                        onRefunded={load}
+                      />
                     ) : (
                       <span className={`text-xs ${subText}`}>—</span>
                     )}
@@ -377,6 +596,17 @@ export default function PaymentListPage({ source = "resort", title = "Payment", 
           </div>
         )}
       </PaymentFiltersBar>
+
+      <ReconcilePaymentDialog
+        open={Boolean(reconcileTarget)}
+        payment={reconcileTarget}
+        dark={dark}
+        onClose={() => setReconcileTarget(null)}
+        onResolved={() => {
+          setReconcileTarget(null);
+          load();
+        }}
+      />
 
       <PaymentActionModals
         dark={dark}

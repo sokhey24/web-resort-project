@@ -1,7 +1,6 @@
 /**
  * Single-page resort payment / invoice view (modal body).
  */
-import defaultLogo from "../../assets/image/LogoResort.jpg";
 import config from "../../util/config";
 import {
   fmtAmt,
@@ -12,11 +11,15 @@ import {
   normalizeDocumentRooms,
 } from "./invoiceDocumentHelpers";
 import { fmtDateTime } from "../../util/fmtDateTime";
+import {
+  FALLBACK_RESORT_NAME,
+  useBrandingStore,
+} from "../../store/useBrandingStore";
 
-function resolveLogoUrl(resort) {
-  if (!resort) return defaultLogo;
+function resolveLogoUrl(resort, fallbackLogo = null) {
+  if (!resort) return fallbackLogo;
   const raw = resort.logo_url ?? resort.logo;
-  if (!raw) return defaultLogo;
+  if (!raw) return fallbackLogo;
   if (String(raw).startsWith("http")) return raw;
   const path = String(raw).replace(/^\//, "");
   return `${config.image_path}${path}`;
@@ -36,6 +39,9 @@ function statusBadge(status) {
 }
 
 export default function PaymentDetailResortInvoice({ payment }) {
+  const brandingName = useBrandingStore((s) => s.resortName);
+  const brandingLogo = useBrandingStore((s) => s.logoUrl);
+
   if (!payment) return null;
 
   const ref = payment.reference ?? {};
@@ -47,8 +53,8 @@ export default function PaymentDetailResortInvoice({ payment }) {
     booking: ref,
   });
 
-  const logoSrc = resolveLogoUrl(resort);
-  const resortName = docVal(resort.name, "Resort");
+  const logoSrc = resolveLogoUrl(resort, brandingLogo || null);
+  const resortName = docVal(resort.name, brandingName || FALLBACK_RESORT_NAME);
   const phone = resort.phone ?? "—";
   const email = resort.email ?? "—";
   const address = [resort.address, resort.city, resort.country].filter(Boolean).join(", ") || "—";
@@ -60,7 +66,7 @@ export default function PaymentDetailResortInvoice({ payment }) {
     ? rooms.map((r) => {
         const nights = Number(r.nights ?? ref.nights ?? 1) || 1;
         const unit = Number(r.price_per_night ?? 0);
-        const amount = Number(r.net_subtotal ?? r.subtotal ?? unit * nights);
+        const amount = Number(r.net_subtotal ?? r.subtotal ?? 0); // persisted server figure; never re-derived
         const typeName = r.room_type ?? "Room";
         return {
           key: r.room_number ?? typeName,
@@ -107,11 +113,13 @@ export default function PaymentDetailResortInvoice({ payment }) {
     >
       {/* Top band */}
       <div className="bg-[#F5F8FC] border-b border-[#D9E2EC] px-6 py-4 flex items-center justify-between gap-4">
-        <img
-          src={logoSrc}
-          alt=""
-          className="h-14 w-14 rounded-lg object-cover border border-[#D9E2EC] bg-white shrink-0"
-        />
+        {logoSrc ? (
+          <img
+            src={logoSrc}
+            alt=""
+            className="h-14 w-14 rounded-lg object-cover border border-[#D9E2EC] bg-white shrink-0"
+          />
+        ) : null}
         <h2 className="text-xl font-semibold tracking-tight text-[#486581]">Payment receipt</h2>
       </div>
 

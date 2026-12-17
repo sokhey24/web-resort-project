@@ -9,7 +9,7 @@ export default function RouteFallback() {
       aria-live="polite"
       aria-label="Loading page"
     >
-      <Spin size="large" tip="Loading page…" />
+      <Spin size="large" description="Loading page…" />
     </div>
   );
 }

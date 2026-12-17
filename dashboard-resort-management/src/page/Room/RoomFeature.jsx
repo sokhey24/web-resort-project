@@ -1,11 +1,13 @@
 import { MdClose, MdEdit, MdDelete, MdPeople, MdSquareFoot, MdHotel, MdLayers, MdCheckCircle, MdImage } from "react-icons/md";
-import { Button } from "antd";
+import { Button, Image } from "antd";
 import { useDarkMode } from "../../util/DarkModeContext";
 import { RoomStatusBadge } from "./RoomStatus.jsx";
 import { PriceWithDiscount } from "./RoomPrice.jsx";
+import ReviewRating from "./reviews/ReviewRating";
 import {
+  effectiveDiscountPercent,
   primaryRoomImage,
-  roomActionClass,
+  tableActionClass,
   roomFeatures,
   roomImageSrc,
   roomTypeAmenities,
@@ -51,9 +53,13 @@ function AmenityChips({ names, compact, dark }) {
   );
 }
 
-export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, canDelete }) {
+export function RoomFeaturePanel({ room, reviews = [], onClose, onEdit, onDelete, canEdit, canDelete }) {
   const dark = useDarkMode();
   if (!room) return null;
+
+  const avgRating = reviews.length
+    ? reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / reviews.length
+    : 0;
 
   const card = roomCardClass(dark);
   const titleCls = roomPageTitleClass(dark);
@@ -63,9 +69,10 @@ export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, can
   const metaBg = dark ? "bg-gray-700/50 border-gray-600" : "bg-brand-surface-light border-brand-border-light";
   const emptyImg = roomMutedSurfaceClass(dark);
   const images = Array.isArray(room.images) ? room.images : [];
-  const primary = primaryRoomImage(room);
-  const image = roomImageSrc(primary);
-  const extraImages = images.filter((img) => img.id !== primary?.id);
+  const primaryRecord =
+    images.find((img) => img.is_primary) || images[0] || room.room_type?.images?.[0] || null;
+  const image = primaryRoomImage(room);
+  const extraImages = images.filter((img) => primaryRecord?.id != null && img.id !== primaryRecord.id);
   const features = roomFeatures(room);
   const type = room.room_type ?? {};
   const location = [room.resort?.name, room.branch?.name].filter(Boolean).join(" • ") || "—";
@@ -78,13 +85,20 @@ export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, can
     { icon: <MdLayers size={18} aria-hidden />, label: "Floor", value: room.floor ? `Floor ${room.floor}` : "—" },
   ];
 
-  const actionFocus = "focus-visible:!ring-2 focus-visible:!ring-brand-accent/50 focus-visible:!ring-offset-1 min-h-9 px-3";
-
   return (
-    <article className={`rounded-2xl shadow-sm border overflow-hidden transition ${card}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
-      <div className="relative h-52 sm:h-56 overflow-hidden">
+    <Image.PreviewGroup>
+    <article className={`rounded-2xl shadow-sm border overflow-hidden transition flex flex-col md:flex-row items-start ${card}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
+      <div className={`w-full md:w-[44%] md:shrink-0 flex flex-col md:self-start md:border-r ${divider}`}>
+      <div className="relative h-56 md:h-72 overflow-hidden shrink-0 w-full">
         {image ? (
-          <img src={image} alt={`Room ${room.room_number}`} className="w-full h-full object-cover" />
+          <Image
+            src={image}
+            alt={`Room ${room.room_number}`}
+            wrapperClassName="!block w-full h-full"
+            className="!w-full !h-full object-cover"
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            rootClassName="w-full h-full"
+          />
         ) : (
           <div className={`h-full flex flex-col items-center justify-center gap-2 ${emptyImg}`}>
             <MdImage size={36} aria-hidden />
@@ -105,18 +119,61 @@ export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, can
         </div>
       </div>
 
-      <div className="p-4 sm:p-5">
+        {extraImages.length > 0 && (
+          <section className="p-3">
+            <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${subText}`}>Additional images</h4>
+            <div className="grid grid-cols-3 gap-2">
+              {extraImages.map((img) => {
+                const src = roomImageSrc(img);
+                return src ? (
+                  <Image
+                    key={img.id}
+                    src={src}
+                    alt={`Room ${room.room_number} additional photo`}
+                    wrapperClassName="!block w-full"
+                    className={`!aspect-[4/3] !w-full rounded-lg object-cover border transition hover:opacity-90 ${dark ? "border-brand-border-dark" : "border-brand-border-light"}`}
+                    style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover" }}
+                  />
+                ) : null;
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+
+      <div className="p-4 sm:p-5 flex-1 min-w-0">
         <header className="mb-4">
-          <h3 className={`text-xl sm:text-2xl font-bold leading-tight mb-1 ${titleCls}`}>{type.name || "Room"}</h3>
-          <p className={`text-sm font-medium ${subText}`}>Room No. {room.room_number}</p>
+          <div className="flex items-start justify-between gap-3 mb-2">
+            <div className="min-w-0">
+              <h3 className={`text-xl sm:text-2xl font-bold leading-tight ${titleCls}`}>{type.name || "Room"}</h3>
+              <p className={`text-sm font-medium ${subText}`}>Room No. {room.room_number}</p>
+            </div>
+            {(canEdit || canDelete) && (
+              <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
+                {canEdit && (
+                  <Button type="text" className={tableActionClass(dark, "edit")} onClick={() => onEdit?.(room)}>
+                    <MdEdit size={14} aria-hidden /> Edit
+                  </Button>
+                )}
+                {canDelete && (
+                  <Button type="text" className={tableActionClass(dark, "danger")} onClick={() => onDelete?.(room)}>
+                    <MdDelete size={14} aria-hidden /> Delete
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className={`mt-1.5 ${bodyText}`}>
+            <ReviewRating value={avgRating} count={reviews.length} size={16} />
+          </div>
           <p className={`text-xs mt-1.5 ${subText}`}>{location}</p>
         </header>
 
         <div className={`mb-4 pb-4 border-b ${divider}`}>
           <p className={`text-2xl sm:text-3xl font-extrabold leading-none tracking-tight ${titleCls}`}>
             <PriceWithDiscount
-              price={room.price_per_night}
-              percent={room.effective_discount_percent}
+              room={room}
+              percent={effectiveDiscountPercent(room)}
               dark={dark}
             />
           </p>
@@ -135,25 +192,6 @@ export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, can
           ))}
         </div>
 
-        {extraImages.length > 0 && (
-          <section className={`mb-4 pb-4 border-b ${divider}`}>
-            <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2.5 ${subText}`}>Additional images</h4>
-            <div className="grid grid-cols-3 gap-2">
-              {extraImages.map((img) => {
-                const src = roomImageSrc(img);
-                return src ? (
-                  <img
-                    key={img.id}
-                    src={src}
-                    alt={`Room ${room.room_number} additional photo`}
-                    className={`aspect-[4/3] w-full rounded-lg object-cover border transition hover:opacity-90 ${dark ? "border-brand-border-dark" : "border-brand-border-light"}`}
-                  />
-                ) : null;
-              })}
-            </div>
-          </section>
-        )}
-
         <section className={`mb-4 pb-4 border-b ${divider}`}>
           <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${subText}`}>Description</h4>
           <div className={`h-px mb-2.5 ${dark ? "bg-brand-border-dark" : "bg-brand-border-light"}`} />
@@ -167,21 +205,8 @@ export function RoomFeaturePanel({ room, onClose, onEdit, onDelete, canEdit, can
           <AmenityChips names={features} compact={false} dark={dark} />
         </section>
 
-        {(canEdit || canDelete) && (
-          <div className="flex flex-wrap gap-2">
-            {canEdit && (
-              <Button className={`${roomActionClass(dark)} ${actionFocus} min-w-[96px] justify-center`} onClick={() => onEdit?.(room)}>
-                <MdEdit size={16} aria-hidden /> Edit
-              </Button>
-            )}
-            {canDelete && (
-              <Button className={`${roomActionClass(dark)} ${actionFocus} min-w-[96px] justify-center`} onClick={() => onDelete?.(room)}>
-                <MdDelete size={16} aria-hidden /> Delete
-              </Button>
-            )}
-          </div>
-        )}
       </div>
     </article>
+    </Image.PreviewGroup>
   );
 }

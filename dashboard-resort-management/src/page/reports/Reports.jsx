@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Button, DatePicker, Select, Segmented, message, Empty, Input, Skeleton,
+  Button, DatePicker, Select, Segmented, message, Empty, Input, Skeleton, Dropdown,
 } from "antd";
 import dayjs from "dayjs";
 import {
@@ -15,7 +15,7 @@ import {
 } from "recharts";
 import { useDarkMode } from "../../util/DarkModeContext";
 import { request } from "../../util/request";
-import { ProfileStore } from "../../store/ProfileStore";
+import { useBranchStore } from "../../store/useBranchStore";
 import useCatalogData from "../../hooks/useCatalogData";
 import { asList } from "../Room/roomHelpers";
 import PrintPortal from "../Payment/PrintPortal";
@@ -23,7 +23,7 @@ import ReportsPrint from "./ReportsPrint";
 import NightAuditArchive from "./NightAuditArchive";
 import {
   DATE_PRESETS, REPORT_TYPES, presetToRange, buildReportQuery,
-  fmtMoney, fmtPct, downloadReportCsv, statusPieData, roomStatusPie,
+  fmtMoney, fmtPct, downloadReportExport, statusPieData, roomStatusPie,
 } from "./reportHelpers";
 
 const { RangePicker } = DatePicker;
@@ -31,10 +31,11 @@ const CHART_HEIGHT = 280;
 const DAILY_PAGE_SIZE = 15;
 const BOOKING_DETAILS_PAGE_SIZE = 15;
 
-function StatCard({ title, value, subtitle, icon, color, dark, loading, financial }) {
+function StatCard({ title, value, subtitle, icon, color, dark, loading, financial, titleTooltip }) {
   return (
     <div
       className={`rounded-xl border p-5 transition-shadow hover:shadow-md ${dark ? "bg-gray-800 border-gray-700 hover:border-gray-600" : "bg-white border-[#D9E2EC] shadow-sm hover:border-[#BCCCDC]"}`}
+      title={titleTooltip || undefined}
     >
       <div className="flex items-start justify-between gap-2 mb-3">
         <span className={`text-xs font-semibold uppercase tracking-wide leading-snug ${dark ? "text-gray-400" : "text-[#829AB1]"}`}>
@@ -118,7 +119,6 @@ function ChartEmpty({ description, dark }) {
 
 export default function Reports() {
   const dark = useDarkMode();
-  const { access_token: token } = ProfileStore();
 
   const initial = presetToRange("this_month");
   const [preset, setPreset] = useState("this_month");
@@ -132,9 +132,16 @@ export default function Reports() {
   const [error, setError] = useState(null);
   const [dailyPage, setDailyPage] = useState(1);
   const [printOpen, setPrintOpen] = useState(false);
-  const [periodBookings, setPeriodBookings] = useState([]);
-  const [dailySearch, setDailySearch] = useState("");
+  const [bookingDetailRows, setBookingDetailRows] = useState([]);
+  const [bookingsMeta, setBookingsMeta] = useState({
+    total: 0, last_page: 1, current_page: 1, from: 0, to: 0,
+  });
+  const [bookingSearch, setBookingSearch] = useState("");
+  const [debouncedBookingSearch, setDebouncedBookingSearch] = useState("");
   const [bookingDetailsPage, setBookingDetailsPage] = useState(1);
+  const [lastLoadedFilters, setLastLoadedFilters] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
 
   const filters = useMemo(() => ({
     dateFrom: dateRange[0]?.format("YYYY-MM-DD"),
@@ -145,31 +152,76 @@ export default function Reports() {
     perPage: DAILY_PAGE_SIZE,
   }), [dateRange, resortId, branchId, dailyPage]);
 
-  const load = useCallback((page = dailyPage) => {
+  const appliedFilters = useMemo(() => ({
+    date_from: filters.dateFrom,
+    date_to: filters.dateTo,
+    resort_id: filters.resortId || undefined,
+    branch_id: filters.branchId || undefined,
+  }), [filters.dateFrom, filters.dateTo, filters.resortId, filters.branchId]);
+
+  const buildBookingParams = useCallback((page) => {
+    const bookingParams = {
+      date_from: appliedFilters.date_from,
+      date_to: appliedFilters.date_to,
+      per_page: BOOKING_DETAILS_PAGE_SIZE,
+      page: page || 1,
+    };
+    if (appliedFilters.resort_id) bookingParams.resort_id = appliedFilters.resort_id;
+    if (appliedFilters.branch_id) bookingParams.branch_id = appliedFilters.branch_id;
+    if (debouncedBookingSearch) bookingParams.search = debouncedBookingSearch;
+    return bookingParams;
+  }, [appliedFilters, debouncedBookingSearch]);
+
+  const load = useCallback((reportPage = dailyPage, bookingsPage = bookingDetailsPage) => {
     setLoading(true);
     setError(null);
-    const qs = buildReportQuery({ ...filters, page, perPage: DAILY_PAGE_SIZE });
+    const qs = buildReportQuery({ ...filters, page: reportPage, perPage: DAILY_PAGE_SIZE });
+    const bookingParams = buildBookingParams(bookingsPage);
     Promise.all([
       request(`admin/reports${qs}`, "get"),
-      request("admin/bookings", "get"),
+      request("admin/bookings", "get", bookingParams),
     ]).then(([res, bookingsRes]) => {
       if (res?.success) {
         setData(res.data);
+        setLastLoadedFilters({
+          dateFrom: filters.dateFrom,
+          dateTo: filters.dateTo,
+          resortId: filters.resortId,
+          branchId: filters.branchId,
+          search: debouncedBookingSearch,
+        });
       } else {
         setData(null);
         setError(res?.errors?.message ?? "Failed to load reports");
       }
-      if (bookingsRes?.data) {
-        setPeriodBookings(Array.isArray(bookingsRes.data) ? bookingsRes.data : []);
+      if (bookingsRes?.errors) {
+        setBookingDetailRows([]);
+        setBookingsMeta({ total: 0, last_page: 1, current_page: 1, from: 0, to: 0 });
+      } else {
+        setBookingDetailRows(Array.isArray(bookingsRes?.data) ? bookingsRes.data : []);
+        setBookingsMeta({
+          total: bookingsRes?.total ?? 0,
+          last_page: bookingsRes?.last_page ?? 1,
+          current_page: bookingsRes?.current_page ?? bookingsPage,
+          from: bookingsRes?.from ?? 0,
+          to: bookingsRes?.to ?? 0,
+        });
+        setBookingDetailsPage(bookingsRes?.current_page ?? bookingsPage);
       }
     }).finally(() => setLoading(false));
-  }, [filters, dailyPage]);
+  }, [filters, dailyPage, bookingDetailsPage, buildBookingParams, debouncedBookingSearch]);
 
   const goToDailyPage = useCallback((page) => {
     const p = Math.max(1, page);
     setDailyPage(p);
-    load(p);
-  }, [load]);
+    load(p, bookingDetailsPage);
+  }, [load, bookingDetailsPage]);
+
+  const goToBookingDetailsPage = useCallback((page) => {
+    const p = Math.max(1, page);
+    setBookingDetailsPage(p);
+    load(dailyPage, p);
+  }, [load, dailyPage]);
 
   const branches = useMemo(() => {
     if (!resortId) return [];
@@ -180,12 +232,49 @@ export default function Reports() {
     if (!resortId) setBranchId(null);
   }, [resortId]);
 
-  useEffect(() => { load(1); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedBookingSearch((prev) => {
+        const next = bookingSearch.trim();
+        if (prev !== next) setBookingDetailsPage(1);
+        return next;
+      });
+    }, 400);
+    return () => clearTimeout(t);
+  }, [bookingSearch]);
+
+  const skipBookingSearchReload = useRef(true);
+
+  useEffect(() => {
+    setBranchId(selectedBranchId ?? null);
+    setDailyPage(1);
+    setBookingDetailsPage(1);
+    load(1, 1);
+  }, [selectedBranchId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (skipBookingSearchReload.current) {
+      skipBookingSearchReload.current = false;
+      return;
+    }
+    setBookingDetailsPage(1);
+    load(dailyPage, 1);
+  }, [debouncedBookingSearch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const exportFilters = useMemo(() => (
+    lastLoadedFilters ?? {
+      dateFrom: filters.dateFrom,
+      dateTo: filters.dateTo,
+      resortId: filters.resortId,
+      branchId: filters.branchId,
+      search: debouncedBookingSearch,
+    }
+  ), [lastLoadedFilters, filters, debouncedBookingSearch]);
 
   const applyFilters = () => {
     setDailyPage(1);
     setBookingDetailsPage(1);
-    load(1);
+    load(1, 1);
   };
 
   const resetFilters = () => {
@@ -208,9 +297,32 @@ export default function Reports() {
     }
   };
 
-  const handleExport = () => {
-    downloadReportCsv(filters, token).catch(() => message.error("CSV export failed"));
+  const handleFileExport = async (format) => {
+    setExporting(true);
+    try {
+      await downloadReportExport({
+        filters: exportFilters,
+        format,
+        search: exportFilters.search,
+      });
+      message.success(`Report exported as ${format === "xlsx" ? "Excel" : "CSV"}.`);
+      return true;
+    } catch (err) {
+      message.error(err?.message || "Export failed.");
+      return false;
+    } finally {
+      setExporting(false);
+    }
   };
+
+  const handleExportMenuClick = async ({ key }) => {
+    await handleFileExport(key);
+  };
+
+  const exportMenuItems = [
+    { key: "xlsx", label: "Export Excel (.xlsx)" },
+    { key: "csv", label: "Export CSV (.csv)" },
+  ];
 
   const handlePrint = () => {
     setPrintOpen(true);
@@ -247,54 +359,11 @@ export default function Reports() {
   const dailyShowingFrom = dailyRecordTotal === 0 ? 0 : (dailyPageCurrent - 1) * dailyPerPage + 1;
   const dailyShowingTo = Math.min(dailyPageCurrent * dailyPerPage, dailyRecordTotal);
 
-  const bookingsInPeriod = useMemo(() => {
-    const from = filters.dateFrom;
-    const to = filters.dateTo;
-    if (!from || !to) return [];
-    const q = dailySearch.toLowerCase();
-    return periodBookings.filter((b) => {
-      const created = b.created_at?.slice(0, 10);
-      if (!created || created < from || created > to) return false;
-      if (resortId && String(b.resort_id) !== String(resortId)) return false;
-      if (branchId) {
-        const rooms = b.rooms ?? [];
-        if (!rooms.some((r) => String(r.branch_id) === String(branchId))) return false;
-      }
-      if (!q) return true;
-      const guest = b.user?.name?.toLowerCase() ?? "";
-      const rooms = roomNumbersForBooking(b).toLowerCase();
-      const code = (b.booking_code ?? "").toLowerCase();
-      return guest.includes(q) || rooms.includes(q) || code.includes(q);
-    });
-  }, [periodBookings, filters.dateFrom, filters.dateTo, resortId, branchId, dailySearch]);
-
-  useEffect(() => {
-    setBookingDetailsPage(1);
-  }, [filters.dateFrom, filters.dateTo, resortId, branchId, dailySearch]);
-
-  const bookingDetailsTotal = bookingsInPeriod.length;
-  const bookingDetailsTotalPages = Math.max(
-    1,
-    Math.ceil(bookingDetailsTotal / BOOKING_DETAILS_PAGE_SIZE),
-  );
-  const bookingDetailsPageCurrent = Math.min(bookingDetailsPage, bookingDetailsTotalPages);
-
-  const paginatedBookingsInPeriod = useMemo(() => {
-    const start = (bookingDetailsPageCurrent - 1) * BOOKING_DETAILS_PAGE_SIZE;
-    return bookingsInPeriod.slice(start, start + BOOKING_DETAILS_PAGE_SIZE);
-  }, [bookingsInPeriod, bookingDetailsPageCurrent]);
-
-  const bookingDetailsShowingFrom = bookingDetailsTotal === 0
-    ? 0
-    : (bookingDetailsPageCurrent - 1) * BOOKING_DETAILS_PAGE_SIZE + 1;
-  const bookingDetailsShowingTo = Math.min(
-    bookingDetailsPageCurrent * BOOKING_DETAILS_PAGE_SIZE,
-    bookingDetailsTotal,
-  );
-
-  const goToBookingDetailsPage = useCallback((page) => {
-    setBookingDetailsPage(Math.max(1, Math.min(page, bookingDetailsTotalPages)));
-  }, [bookingDetailsTotalPages]);
+  const bookingDetailsTotal = bookingsMeta.total ?? 0;
+  const bookingDetailsTotalPages = Math.max(1, bookingsMeta.last_page ?? 1);
+  const bookingDetailsPageCurrent = bookingsMeta.current_page ?? bookingDetailsPage;
+  const bookingDetailsShowingFrom = bookingDetailsTotal === 0 ? 0 : (bookingsMeta.from ?? 0);
+  const bookingDetailsShowingTo = bookingDetailsTotal === 0 ? 0 : (bookingsMeta.to ?? 0);
 
   const titleCls = dark ? "text-gray-100" : "text-[#102A43]";
   const subCls = dark ? "text-gray-400" : "text-[#829AB1]";
@@ -580,15 +649,23 @@ export default function Reports() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            type="primary"
-            icon={<FaDownload />}
-            onClick={handleExport}
-            disabled={loading || !data}
-            aria-label="Export report as CSV"
+          <Dropdown
+            menu={{
+              items: exportMenuItems,
+              onClick: handleExportMenuClick,
+            }}
+            disabled={loading || exporting || !data || !lastLoadedFilters}
           >
-            Export CSV
-          </Button>
+            <Button
+              type="primary"
+              icon={<FaDownload />}
+              loading={exporting}
+              disabled={loading || exporting || !data || !lastLoadedFilters}
+              aria-label="Export report"
+            >
+              Export
+            </Button>
+          </Dropdown>
           <Button
             icon={<FaPrint />}
             onClick={handlePrint}
@@ -693,6 +770,7 @@ export default function Reports() {
         <StatCard
           title="Revenue (paid)"
           subtitle="Collected payments"
+          titleTooltip="Resort lodging collections (Excludes F&B / restaurant billing)"
           value={fmtMoney(summary?.revenue)}
           icon={<FaDollarSign />}
           color="#52c41a"
@@ -702,7 +780,7 @@ export default function Reports() {
         />
         <StatCard
           title="Occupancy rate"
-          subtitle="Average occupancy"
+          subtitle="Current property occupancy (View daily trend in Rooms tab)"
           value={fmtPct(summary?.occupancy_rate)}
           icon={<FaBed />}
           color="#FF6B00"
@@ -711,7 +789,7 @@ export default function Reports() {
         />
         <StatCard
           title="Total guests"
-          subtitle="Guest headcount"
+          subtitle="Total registered headcount (pax) across period bookings"
           value={summary?.total_guests ?? "—"}
           icon={<FaUsers />}
           color="#722ed1"
@@ -873,17 +951,17 @@ export default function Reports() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="booking-details-heading" className={`text-lg font-semibold ${titleCls}`}>Booking details</h2>
               <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ring-1 tabular-nums ${dark ? "bg-blue-900/40 text-blue-400 ring-blue-700" : "bg-blue-50 text-blue-700 ring-blue-200"}`}>
-                {bookingsInPeriod.length} {bookingsInPeriod.length === 1 ? "booking" : "bookings"}
+                {bookingDetailsTotal} {bookingDetailsTotal === 1 ? "booking" : "bookings"}
               </span>
             </div>
-            <p className={`text-xs mt-1 ${subCls}`}>Bookings created within the filter period (client-side list).</p>
+            <p className={`text-xs mt-1 ${subCls}`}>Bookings created within the applied report filters (server-paginated).</p>
           </div>
           <Input
             allowClear
             prefix={<MdSearch className="text-gray-400 text-base" aria-hidden />}
             placeholder="Search guest, room, booking…"
-            value={dailySearch}
-            onChange={(e) => setDailySearch(e.target.value)}
+            value={bookingSearch}
+            onChange={(e) => setBookingSearch(e.target.value)}
             className="w-full lg:max-w-xs"
             style={searchInputStyle}
             aria-label="Search bookings"
@@ -906,15 +984,15 @@ export default function Reports() {
               </tr>
             </thead>
             <tbody className={`${tbody} divide-y ${divider}`}>
-              {bookingsInPeriod.length === 0 ? (
+              {bookingDetailRows.length === 0 ? (
                 <tr>
                   <td colSpan={9} className={`py-14 text-center text-sm ${subCls}`}>
-                    {dailySearch.trim()
+                    {debouncedBookingSearch
                       ? "No bookings match your search in this period."
                       : "No bookings were found for the selected period."}
                   </td>
                 </tr>
-              ) : paginatedBookingsInPeriod.map((b, idx) => (
+              ) : bookingDetailRows.map((b, idx) => (
                 <tr key={b.id} className={`transition-colors ${rowHover}`}>
                   <td className={`px-4 sm:px-5 py-3.5 text-sm font-medium tabular-nums ${cellMuted}`}>{bookingDetailsShowingFrom + idx}</td>
                   <td className={`px-4 sm:px-5 py-3.5 text-sm font-medium ${titleCls}`}>{b.user?.name ?? "—"}</td>

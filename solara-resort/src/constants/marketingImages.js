@@ -5,6 +5,7 @@ import spaImage from '../assets/images/wellness_spa_sanctuary_1790692998602.jpg'
 
 export const MARKETING_IMAGES = {
   hero: heroImage,
+  roomsHero: villaImage,
   villa: villaImage,
   dining: diningImage,
   spa: spaImage,

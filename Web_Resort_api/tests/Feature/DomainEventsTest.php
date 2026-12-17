@@ -8,6 +8,7 @@ use App\Events\TableReservationRequested;
 use App\Jobs\GenerateInvoicePdfJob;
 use App\Jobs\SendBookingConfirmationEmailJob;
 use App\Mail\BookingConfirmationMail;
+use App\Models\Branch;
 use App\Models\Booking;
 use App\Models\Invoice;
 use App\Models\Payment;
@@ -16,6 +17,7 @@ use App\Models\Room;
 use App\Models\RoomType;
 use App\Models\User;
 use App\Services\BookingService;
+use App\Services\BounceBackPromoService;
 use App\Services\DomainTaskGate;
 use App\Services\PaymentService;
 use Illuminate\Support\Facades\Event;
@@ -78,7 +80,6 @@ class DomainEventsTest extends TestCase
             'email' => 'evt-staff@example.com',
             'password' => bcrypt('password'),
         ]);
-
         $booking = app(BookingService::class)->createBooking([
             'resort_id' => $resort->id,
             'room_ids' => [$room->id],
@@ -88,6 +89,9 @@ class DomainEventsTest extends TestCase
         ], $staff);
 
         Event::fake([BookingPaid::class]);
+
+        // Unassigned users are treated as guests and cannot create payments; assign staff to the resort first.
+        $staff->resorts()->attach($resort->id);
 
         app(PaymentService::class)->createResortPayment([
             'booking_id' => $booking->id,
@@ -123,8 +127,8 @@ class DomainEventsTest extends TestCase
         ], $user);
 
         $job = new SendBookingConfirmationEmailJob($booking->id);
-        $job->handle(app(DomainTaskGate::class));
-        $job->handle(app(DomainTaskGate::class));
+        $job->handle(app(DomainTaskGate::class), app(BounceBackPromoService::class));
+        $job->handle(app(DomainTaskGate::class), app(BounceBackPromoService::class));
 
         Mail::assertSent(BookingConfirmationMail::class, 1);
     }
@@ -188,7 +192,11 @@ class DomainEventsTest extends TestCase
     {
         Event::fake([TableReservationRequested::class]);
 
+        $resort = Resort::create(['name' => 'Evt Resort 2', 'slug' => 'evt-resort-2', 'address' => 'a', 'city' => 'c', 'status' => 'active']);
+        $branch = Branch::create(['resort_id' => $resort->id, 'name' => 'Main', 'address' => 'a', 'status' => 'active', 'is_active' => true]);
+
         $this->postJson('/api/customer/table-reservation-requests', [
+            'branch_id' => $branch->id,
             'guest_name' => 'Sam',
             'guest_email' => 'sam@example.com',
             'guest_phone' => '+85512345678',

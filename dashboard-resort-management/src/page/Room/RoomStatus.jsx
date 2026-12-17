@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Modal, Form, Input, Select, message, Button, InputNumber } from "antd";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Modal, Form, Input, Select, message, Button, InputNumber, Table } from "antd";
 import { MdSearch, MdEdit, MdDelete } from "react-icons/md";
 import { request } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
@@ -12,7 +12,6 @@ import {
   STATUS_STYLE,
   STATUS_COLORS,
   applyFormErrors,
-  asList,
   effectiveDiscountPercent,
   roomActionClass,
   roomModalOkClass,
@@ -22,19 +21,12 @@ import {
   roomCardClass,
   roomCardHeaderBorderClass,
   roomTableHeaderTextClass,
-  roomCellMutedClass,
-  roomPageShellClass,
-  roomTableHeadClass,
-  roomTableBodyClass,
-  roomRowHoverClass,
-  roomCellTextClass,
-  roomStatusSearchClass,
-  roomPaginationNavBtnClass,
-  roomPaginationPageClass,
   roomCountBadgeClass,
+  roomStatusSearchClass,
 } from "./roomHelpers";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { useCatalogStore, withBranchScope } from "../../store/CatalogStore";
+import { withBranchScope } from "../../util/withBranchScope";
+import { useBranchStore } from "../../store/useBranchStore";
 
 export function RoomStatusBadge({ status, dark }) {
   const s = STATUS_STYLE[status] ?? STATUS_STYLE.maintenance;
@@ -47,7 +39,8 @@ export function RoomStatusBadge({ status, dark }) {
   );
 }
 
-const PAGE_SIZE = 8;
+const PER_PAGE = 50;
+const BULK_STATUSES = ["available", "maintenance", "reserved", "occupied"];
 
 function BadgeWithDot({ status, dark }) {
   return <RoomStatusBadge status={status} dark={dark} />;
@@ -59,7 +52,9 @@ export default function RoomStatus() {
   const { isAdmin } = useRole();
   const canEdit = isAdmin || canAny("admin.resorts.update", "resort.rooms.update");
   const canDelete = isAdmin || canAny("admin.resorts.delete", "resort.rooms.delete");
-  const [rooms,   setRooms]   = useState([]);
+  const [rooms, setRooms] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [lastPage, setLastPage] = useState(1);
   const [statusStats, setStatusStats] = useState({
     available: 0,
     occupied: 0,
@@ -68,57 +63,84 @@ export default function RoomStatus() {
     total: 0,
   });
   const [loading, setLoading] = useState(true);
-  const [search,  setSearch]  = useState("");
-  const [page,    setPage]    = useState(1);
-  const [modal,   setModal]   = useState(false);
+  const [search, setSearch] = useState("");
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [filterFloor, setFilterFloor] = useState("all");
+  const [filterRoomType, setFilterRoomType] = useState("all");
+  const [floorOptions, setFloorOptions] = useState([]);
+  const [roomTypeOptions, setRoomTypeOptions] = useState([]);
+  const [page, setPage] = useState(1);
+  const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [saving,  setSaving]  = useState(false);
+  const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState([]);
+  const [bulkStatus, setBulkStatus] = useState("available");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [form] = Form.useForm();
-  const globalBranchId = useCatalogStore((s) => s.selectedBranchId);
+  const globalBranchId = useBranchStore((s) => s.selectedBranchId);
 
-  const load = async () => {
+  useEffect(() => {
+    request(withBranchScope("admin/room-types?per_page=100", globalBranchId), "get").then((res) => {
+      const list = Array.isArray(res?.data) ? res.data : [];
+      setRoomTypeOptions(
+        list.map((t) => ({ value: t.id, label: t.name || `Type #${t.id}` }))
+      );
+    });
+  }, [globalBranchId]);
+
+  const fetchRooms = useCallback(() => {
     setLoading(true);
-    let page = 1;
-    let lastPage = 1;
-    let all = [];
-    let stats = null;
+    const params = new URLSearchParams({
+      per_page: String(PER_PAGE),
+      page: String(page),
+    });
+    if (filterStatus && filterStatus !== "all") params.set("status", filterStatus);
+    if (filterFloor && filterFloor !== "all") params.set("floor", filterFloor);
+    if (filterRoomType && filterRoomType !== "all") params.set("room_type_id", String(filterRoomType));
+    if (search.trim()) params.set("search", search.trim());
 
-    while (page <= lastPage) {
-      const res = await request(withBranchScope(`admin/rooms?per_page=50&page=${page}`, globalBranchId), "get");
-      if (res?.errors) {
-        message.error(res.errors.message ?? "Unable to load rooms.");
+    request(withBranchScope(`admin/rooms?${params.toString()}`, globalBranchId), "get")
+      .then((res) => {
+        if (res?.errors) {
+          message.error(res.errors.message ?? "Unable to load rooms.");
+          setRooms([]);
+          setTotal(0);
+          return;
+        }
+        const rows = Array.isArray(res?.data) ? res.data : [];
+        setRooms(rows);
+        setTotal(Number(res?.total ?? rows.length));
+        setLastPage(Math.max(1, Number(res?.last_page) || 1));
+        if (res?.stats) {
+          setStatusStats({
+            available: Number(res.stats.available) || 0,
+            occupied: Number(res.stats.occupied) || 0,
+            maintenance: Number(res.stats.maintenance) || 0,
+            reserved: Number(res.stats.reserved) || 0,
+            total: Number(res.stats.total) || Number(res?.total) || rows.length,
+          });
+        }
+        const floors = [...new Set(rows.map((r) => r.floor).filter(Boolean))].sort();
+        setFloorOptions((prev) => {
+          const merged = new Set([...prev, ...floors]);
+          return [...merged].sort();
+        });
+      })
+      .catch(() => {
         setRooms([]);
-        setLoading(false);
-        return;
-      }
-      all = all.concat(asList(res));
-      lastPage = Math.max(1, Number(res?.last_page) || 1);
-      if (res?.stats) stats = res.stats;
-      page += 1;
-    }
+        setTotal(0);
+      })
+      .finally(() => setLoading(false));
+  }, [page, filterStatus, filterFloor, filterRoomType, search, globalBranchId]);
 
-    setRooms(all);
-    if (stats) {
-      setStatusStats({
-        available: Number(stats.available) || 0,
-        occupied: Number(stats.occupied) || 0,
-        maintenance: Number(stats.maintenance) || 0,
-        reserved: Number(stats.reserved) || 0,
-        total: Number(stats.total) || all.length,
-      });
-    } else {
-      setStatusStats({
-        available: all.filter((r) => r.status === "available").length,
-        occupied: all.filter((r) => r.status === "occupied").length,
-        maintenance: all.filter((r) => r.status === "maintenance").length,
-        reserved: all.filter((r) => r.status === "reserved").length,
-        total: all.length,
-      });
-    }
-    setLoading(false);
-  };
-  useEffect(() => { load(); }, [globalBranchId]);
+  useEffect(() => {
+    fetchRooms();
+  }, [fetchRooms]);
+
+  useEffect(() => {
+    if (page > lastPage) setPage(lastPage);
+  }, [page, lastPage]);
 
   const openEdit = (r) => {
     setEditing(r);
@@ -132,6 +154,7 @@ export default function RoomStatus() {
     });
     setModal(true);
   };
+
   const handleDelete = async () => {
     if (!confirm) return;
     const id = confirm.room.id;
@@ -143,8 +166,9 @@ export default function RoomStatus() {
       return;
     }
     message.success("Room deleted");
-    load();
+    fetchRooms();
   };
+
   const handleSave = async () => {
     const values = await form.validateFields();
     setSaving(true);
@@ -164,135 +188,233 @@ export default function RoomStatus() {
     }
     message.success("Room updated");
     setModal(false);
-    load();
+    fetchRooms();
   };
 
-  const filtered = useMemo(() => {
-    const q = search.toLowerCase();
-    return rooms.filter(r =>
-      !q ||
-      r.room_number?.toLowerCase().includes(q) ||
-      r.room_type?.name?.toLowerCase().includes(q) ||
-      r.status?.toLowerCase().includes(q) ||
-      String(r.floor ?? "").includes(q)
-    );
-  }, [rooms, search]);
+  const applyBulkStatus = async () => {
+    if (!selectedRowKeys.length || !canEdit) return;
+    setBulkBusy(true);
+    const res = await request("admin/rooms/bulk-status", "put", {
+      ids: selectedRowKeys,
+      status: bulkStatus,
+    });
+    setBulkBusy(false);
+    if (res?.errors) {
+      message.error(res.errors.message ?? "Bulk update failed.");
+      return;
+    }
+    message.success(`Updated ${selectedRowKeys.length} room(s) to ${bulkStatus.replace(/_/g, " ")}`);
+    setSelectedRowKeys([]);
+    fetchRooms();
+  };
 
-  const totalPages  = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const pageItems   = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const rowSelection = canEdit
+    ? {
+        selectedRowKeys,
+        onChange: (keys) => setSelectedRowKeys(keys),
+      }
+    : undefined;
+
   const { available, occupied, maintenance, reserved } = statusStats;
 
-  const card      = roomCardClass(dark);
-  const cardHdr   = roomCardHeaderBorderClass(dark);
-  const titleCls  = roomPageTitleClass(dark);
-  const subText   = roomPageSubTextClass(dark);
-  const thead     = roomTableHeadClass(dark);
-  const thText    = roomTableHeaderTextClass(dark);
-  const tbody     = roomTableBodyClass(dark);
-  const rowHover  = roomRowHoverClass(dark);
-  const cellText  = roomCellTextClass(dark);
-  const cellMuted = roomCellMutedClass();
-  const divider   = dark ? "divide-brand-border-dark" : "divide-gray-200";
+  const card = roomCardClass(dark);
+  const cardHdr = roomCardHeaderBorderClass(dark);
+  const titleCls = roomPageTitleClass(dark);
+  const subText = roomPageSubTextClass(dark);
+  const cellText = dark ? "text-gray-300" : "text-slate-600";
   const searchCls = roomStatusSearchClass(dark);
-  const pageBtn   = roomPaginationNavBtnClass(dark);
+
+  const columns = useMemo(
+    () => [
+      {
+        title: "No.",
+        key: "no",
+        width: 64,
+        render: (_, __, idx) => (page - 1) * PER_PAGE + idx + 1,
+      },
+      {
+        title: "Room",
+        dataIndex: "room_number",
+        key: "room_number",
+        width: 120,
+        ellipsis: true,
+        render: (v) => <span className={`font-medium ${titleCls}`}>{v}</span>,
+      },
+      {
+        title: "Type",
+        key: "type",
+        width: 160,
+        ellipsis: true,
+        render: (_, r) => <span className={cellText}>{r.room_type?.name ?? "—"}</span>,
+      },
+      {
+        title: "Floor",
+        dataIndex: "floor",
+        key: "floor",
+        width: 88,
+        render: (v) => <span className={cellText}>{v ?? "—"}</span>,
+      },
+      {
+        title: "Price/Night",
+        key: "price",
+        width: 150,
+        render: (_, r) => (
+          <PriceWithDiscount
+            room={r}
+            percent={r.effective_discount_percent ?? effectiveDiscountPercent(r)}
+            dark={dark}
+          />
+        ),
+      },
+      {
+        title: "Status",
+        dataIndex: "status",
+        key: "status",
+        width: 140,
+        render: (v) => <BadgeWithDot status={v} dark={dark} />,
+      },
+      {
+        title: "Action",
+        key: "action",
+        width: 188,
+        align: "center",
+        render: (_, r) => (
+          <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+            {canEdit && (
+              <Button className={roomActionClass(dark)} onClick={() => openEdit(r)}>
+                <MdEdit size={14} /> Edit
+              </Button>
+            )}
+            {canDelete && (
+              <Button className={roomActionClass(dark)} onClick={() => setConfirm({ room: r, loading: false })}>
+                <MdDelete size={14} /> Delete
+              </Button>
+            )}
+          </div>
+        ),
+      },
+    ],
+    [page, dark, titleCls, cellText, canEdit, canDelete]
+  );
 
   return (
-    <div className={roomPageShellClass(dark)} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
-      <h2 className={`text-[26px] font-bold mb-5 ${titleCls}`}>Room Status</h2>
+    <div className={`w-full min-w-0 max-w-full min-h-full rounded-xl p-4 transition-colors duration-200 ${dark ? "bg-brand-surface-dark" : "bg-brand-surface-light"}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
+      <h2 className={`text-2xl sm:text-[26px] font-bold mb-5 ${titleCls}`}>Room Status</h2>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 min-[480px]:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 mb-6">
         {[
-          { label: "Available",   value: available,   color: STATUS_COLORS.available },
-          { label: "Occupied",    value: occupied,    color: STATUS_COLORS.occupied },
-          { label: "Reserved",    value: reserved,    color: STATUS_COLORS.reserved },
+          { label: "Available", value: available, color: STATUS_COLORS.available },
+          { label: "Occupied", value: occupied, color: STATUS_COLORS.occupied },
+          { label: "Reserved", value: reserved, color: STATUS_COLORS.reserved },
           { label: "Maintenance", value: maintenance, color: STATUS_COLORS.maintenance },
-        ].map(s => (
-          <div key={s.label} className={`rounded-xl border p-4 ${card}`}>
-            <p className={`text-[13px] font-semibold uppercase tracking-wide mb-1 ${subText}`}>{s.label}</p>
-            <p className="text-[28px] font-bold" style={{ color: s.color }}>{s.value}</p>
+        ].map((s) => (
+          <div key={s.label} className={`min-w-0 rounded-xl border p-4 ${card}`}>
+            <p className={`text-[13px] font-semibold uppercase tracking-wide mb-1 break-words ${subText}`}>{s.label}</p>
+            <p className="text-2xl sm:text-[28px] font-bold tabular-nums" style={{ color: s.color }}>{s.value}</p>
           </div>
         ))}
       </div>
 
-      <div className={`rounded-xl shadow-sm border overflow-hidden ${card}`}>
-        <div className={`px-6 py-4 border-b flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${cardHdr}`}>
-          <div className="flex items-center gap-2">
+      {selectedRowKeys.length > 0 && canEdit && (
+        <div className={`rounded-xl border px-4 py-3 mb-4 flex flex-wrap items-center gap-3 ${card}`}>
+          <span className={`text-sm font-semibold ${titleCls}`}>{selectedRowKeys.length} selected</span>
+          <Select
+            size="small"
+            value={bulkStatus}
+            onChange={setBulkStatus}
+            style={{ minWidth: 160 }}
+            options={BULK_STATUSES.map((s) => ({
+              value: s,
+              label: s.replace(/_/g, " "),
+            }))}
+          />
+          <Button type="primary" loading={bulkBusy} onClick={applyBulkStatus} className="!bg-[#FF6B00] hover:!bg-[#e05e00]">
+            Bulk change status
+          </Button>
+          <Button type="text" onClick={() => setSelectedRowKeys([])}>Clear selection</Button>
+        </div>
+      )}
+
+      <div className={`min-w-0 rounded-xl shadow-sm border ${card}`}>
+        <div className={`px-4 sm:px-6 py-4 border-b flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between ${cardHdr}`}>
+          <div className="flex items-center gap-2 shrink-0">
             <span className={`text-[18px] font-semibold ${titleCls}`}>All Rooms</span>
             <span className={`px-2 py-0.5 rounded-full text-xs font-medium ring-1 ${roomCountBadgeClass(dark)}`}>
-              {filtered.length} rooms
+              {total} rooms
             </span>
           </div>
-          <div className="relative">
-            <MdSearch className={`absolute left-3 top-1/2 -translate-y-1/2 text-lg ${dark ? "text-gray-400" : "text-gray-400"}`} />
-            <input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search room, type, status…" className={searchCls} />
+          <div className="flex flex-wrap items-center gap-2 min-w-0 w-full xl:w-auto">
+            <div className="w-full sm:w-[140px]">
+              <Select
+                allowClear
+                placeholder="Status"
+                size="small"
+                className="w-full"
+                value={filterStatus === "all" ? undefined : filterStatus}
+                onChange={(v) => { setFilterStatus(v ?? "all"); setPage(1); }}
+                options={ROOM_STATUSES.map((s) => ({ value: s, label: s.replace(/_/g, " ") }))}
+              />
+            </div>
+            <div className="w-full sm:w-[110px]">
+              <Select
+                allowClear
+                placeholder="Floor"
+                size="small"
+                className="w-full"
+                value={filterFloor === "all" ? undefined : filterFloor}
+                onChange={(v) => { setFilterFloor(v ?? "all"); setPage(1); }}
+                options={floorOptions.map((f) => ({ value: f, label: String(f) }))}
+              />
+            </div>
+            <div className="w-full sm:w-[160px]">
+              <Select
+                allowClear
+                placeholder="Room type"
+                size="small"
+                className="w-full"
+                showSearch
+                optionFilterProp="label"
+                value={filterRoomType === "all" ? undefined : filterRoomType}
+                onChange={(v) => { setFilterRoomType(v ?? "all"); setPage(1); }}
+                options={roomTypeOptions}
+              />
+            </div>
+            <div className="relative w-full sm:w-48">
+              <MdSearch className={`absolute left-3 top-1/2 -translate-y-1/2 text-lg ${dark ? "text-gray-400" : "text-gray-400"}`} />
+              <input
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                placeholder="Search room, type…"
+                className={searchCls}
+              />
+            </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className={`min-w-full divide-y ${divider}`}>
-            <thead className={thead}>
-              <tr>
-                {["No.", "Room", "Type", "Floor", "Price/Night", "Status", "Action"].map(h => (
-                  <th key={h} className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText} ${h === "No." ? "w-12 px-4" : ""} ${h === "Action" ? "text-center" : ""}`}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className={`${tbody} divide-y`}>
-              {loading ? (
-                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
-              ) : pageItems.length === 0 ? (
-                <tr><td colSpan={7} className={`py-16 text-center text-sm ${subText}`}>No rooms found</td></tr>
-              ) : pageItems.map((r, idx) => (
-                <tr key={r.id} className={`transition-colors ${rowHover}`}>
-                  <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
-                  <td className={`px-6 py-4 text-sm font-medium ${titleCls}`}>{r.room_number}</td>
-                  <td className={`px-6 py-4 text-sm ${cellText}`}>{r.room_type?.name ?? "—"}</td>
-                  <td className={`px-6 py-4 text-sm ${cellText}`}>{r.floor ?? "—"}</td>
-                  <td className={`px-6 py-4 text-sm ${cellText}`}>
-                    <PriceWithDiscount
-                      price={r.price_per_night}
-                      percent={r.effective_discount_percent ?? effectiveDiscountPercent(r)}
-                      dark={dark}
-                    />
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap"><BadgeWithDot status={r.status} dark={dark} /></td>
-                  <td className="px-4 py-4">
-                    <div className="flex items-center justify-center gap-1.5">
-                      {canEdit && (
-                        <Button className={roomActionClass(dark)} onClick={() => openEdit(r)}>
-                          <MdEdit size={14} /> Edit
-                        </Button>
-                      )}
-                      {canDelete && (
-                        <Button className={roomActionClass(dark)} onClick={() => setConfirm({ room: r, loading: false })}>
-                          <MdDelete size={14} /> Delete
-                        </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div className={`px-6 py-3 border-t flex items-center justify-between text-sm ${cardHdr} ${subText}`}>
-          <span>Page {page} of {totalPages} · {filtered.length} records</span>
-          <div className="flex items-center gap-1">
-            <Button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className={pageBtn}>Previous</Button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-              <Button key={p} onClick={() => setPage(p)}
-                className={`w-8 h-8 rounded-lg text-xs font-medium transition-colors ${roomPaginationPageClass(dark, page === p)}`}>{p}</Button>
-            ))}
-            <Button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages} className={pageBtn}>Next</Button>
-          </div>
-        </div>
+        <Table
+          rowKey="id"
+          size="small"
+          loading={loading}
+          rowSelection={rowSelection}
+          columns={columns}
+          dataSource={rooms}
+          pagination={{
+            current: page,
+            pageSize: PER_PAGE,
+            total,
+            showSizeChanger: false,
+            onChange: (p) => setPage(p),
+            showTotal: (t) => `${t} records`,
+          }}
+          scroll={{ x: 1100 }}
+        />
       </div>
 
       <Modal
         title={<span className={titleCls} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>Edit Room</span>}
         open={modal}
+        centered
+        width="min(520px, calc(100vw - 2rem))"
         onOk={handleSave}
         onCancel={() => setModal(false)}
         confirmLoading={saving}
@@ -300,14 +422,10 @@ export default function RoomStatus() {
         okButtonProps={{ className: roomModalOkClass() }}
         cancelButtonProps={{ className: roomModalCancelClass(dark) }}
         className={dark ? "[&_.ant-modal-content]:!bg-gray-800 [&_.ant-modal-header]:!bg-gray-800 [&_.ant-modal-close]:!text-gray-300" : ""}
-        styles={{
-          content: { fontFamily: "Inter, Poppins, sans-serif" },
-          header: { fontFamily: "Inter, Poppins, sans-serif" },
-        }}
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="room_number"     label="Room Number"  rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="floor"           label="Floor"><InputNumber className="w-full" /></Form.Item>
+          <Form.Item name="room_number" label="Room Number" rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="floor" label="Floor"><InputNumber className="w-full" /></Form.Item>
           <Form.Item name="price_per_night" label="Price/Night"><InputNumber className="w-full" prefix="$" /></Form.Item>
           <Form.Item
             name="discount_percent"

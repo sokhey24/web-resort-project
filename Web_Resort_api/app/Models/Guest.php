@@ -33,9 +33,17 @@ class Guest extends Model
         'created_by',
     ];
 
+    /** Government ID data is never serialised into API responses. */
+    protected $hidden = [
+        'passport_number',
+        'id_number',
+    ];
+
     protected $casts = [
         'date_of_birth' => 'date',
         'total_spent' => 'decimal:2',
+        'passport_number' => 'encrypted',
+        'id_number' => 'encrypted',
     ];
 
     public function user()

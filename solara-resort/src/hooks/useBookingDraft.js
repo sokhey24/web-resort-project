@@ -1,14 +1,18 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext.jsx';
 import {
   branchAsBookingResort,
   buildBranchBookingDraftUpdates,
   buildBranchBookingPath,
 } from '../util/branchBooking.js';
+import { draftHasSelectedRooms, isCrossBranchSelection, resolveRoomBranchId } from '../util/bookingRoomWorkflow.js';
+import { normalizeRoomIds } from '../util/roomIds.js';
 
 /** Booking draft persisted in AppContext (dates, guests, room selections). */
 export function useBookingDraft() {
   const { bookingDraft, updateBookingDraft, setRoomForBooking } = useApp();
+  const bookingDraftRef = useRef(bookingDraft);
+  bookingDraftRef.current = bookingDraft;
 
   const primeBranchStay = useCallback(
     (branch, stay) => {
@@ -17,11 +21,11 @@ export function useBookingDraft() {
         branch,
         room: null,
         stay,
-        bookingDraft,
+        bookingDraft: bookingDraftRef.current,
       });
       updateBookingDraft(draftUpdates);
     },
-    [bookingDraft, updateBookingDraft]
+    [updateBookingDraft],
   );
 
   const beginBranchRoomBooking = useCallback(
@@ -38,13 +42,28 @@ export function useBookingDraft() {
       });
 
       const resort = branchAsBookingResort(branch);
-      setRoomForBooking(resort, room, { draftUpdates });
+      const roomBranchId = resolveRoomBranchId(room) ?? Number(branch.id);
+      const existingIds = normalizeRoomIds(bookingDraft);
+      const sameBranch =
+        !draftHasSelectedRooms(bookingDraft) ||
+        !isCrossBranchSelection(bookingDraft, roomBranchId);
+      const roomNum = Number(room.id);
+      let nextIds = existingIds;
+
+      if (sameBranch && existingIds.length > 0 && !existingIds.includes(roomNum)) {
+        setRoomForBooking(resort, room, { append: true, draftUpdates });
+        nextIds = [...existingIds, roomNum];
+      } else {
+        setRoomForBooking(resort, room, { draftUpdates });
+        nextIds = [roomNum];
+      }
 
       return buildBranchBookingPath({
         room,
         stay,
         bookingDraft,
         couponCode: bookingDraft.couponCode,
+        roomIds: nextIds,
       });
     },
     [bookingDraft, setRoomForBooking]

@@ -20,6 +20,13 @@ class BookingPolicy
 
     public function delete(User $user, Booking $booking): bool
     {
+        // Guests may cancel through the status workflow, but never delete a booking record.
+        if ($user->isGuestAccount()) {
+            return false;
+        }
+
+        // Settled-payment protection lives in BookingService::deleteBooking() so staff get a
+        // descriptive 422 instead of a bare 403.
         return $this->allows($user, $booking);
     }
 

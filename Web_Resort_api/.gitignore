@@ -2,7 +2,8 @@
 .DS_Store
 **/node_modules
 *.zip
-.env 
+.env
+.env.local
 ./Web_Resort_api.zip
 .env.backup
 .env.production
@@ -25,3 +26,10 @@
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# One-off local scripts (not part of the app)
+/e2e_*.php
+/scripts/diagnose_db.php
+/scripts/check_admin_user.php
+/scripts/list_roles.php
+/scripts/repair_xampp_mariadb_privileges.ps1

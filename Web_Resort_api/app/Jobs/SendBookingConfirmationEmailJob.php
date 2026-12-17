@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Mail\BookingConfirmationMail;
 use App\Models\Booking;
+use App\Services\BounceBackPromoService;
 use App\Services\DomainTaskGate;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -18,7 +19,7 @@ class SendBookingConfirmationEmailJob implements ShouldQueue
 
     public function __construct(public readonly int $bookingId) {}
 
-    public function handle(DomainTaskGate $gate): void
+    public function handle(DomainTaskGate $gate, BounceBackPromoService $promos): void
     {
         if (! $gate->claim("booking_confirmation_email:{$this->bookingId}")) {
             return;
@@ -34,6 +35,9 @@ class SendBookingConfirmationEmailJob implements ShouldQueue
             return;
         }
 
-        Mail::to($email)->send(new BookingConfirmationMail($booking));
+        // Settings are read at send time so admin changes apply instantly.
+        $promoData = $promos->resolveForBooking($booking);
+
+        Mail::to($email)->send(new BookingConfirmationMail($booking, $promoData));
     }
 }

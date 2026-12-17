@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Mail\StaffTableReservationMail;
 use App\Models\TableReservation;
 use App\Services\DomainTaskGate;
+use App\Services\NotificationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -18,7 +19,7 @@ class NotifyStaffTableReservationJob implements ShouldQueue
 
     public function __construct(public readonly int $tableReservationId) {}
 
-    public function handle(DomainTaskGate $gate): void
+    public function handle(DomainTaskGate $gate, NotificationService $notifications): void
     {
         if (! $gate->claim("staff_table_reservation:{$this->tableReservationId}")) {
             return;
@@ -31,6 +32,10 @@ class NotifyStaffTableReservationJob implements ShouldQueue
 
         $inbox = (string) config('services.resort.staff_inbox');
         if ($inbox === '') {
+            return;
+        }
+
+        if (! $notifications->staffInboxAcceptsEmail($inbox, 'dining')) {
             return;
         }
 

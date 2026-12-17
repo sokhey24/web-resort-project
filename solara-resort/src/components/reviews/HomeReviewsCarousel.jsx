@@ -55,13 +55,14 @@ export function HomeReviewsCarousel({ items, language, verifiedLabel, t }) {
 
         <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch auto-rows-fr">
           {pagination.items.map((entry) => (
-            <GuestReviewCard
-              key={entry.review.id ?? entry.key}
-              review={entry.review}
-              language={language}
-              verifiedLabel={entry.verifiedLabel ?? verifiedLabel}
-              variant="room"
-            />
+            <div key={entry.review.id ?? entry.key} className="flex h-full min-h-0">
+              <GuestReviewCard
+                review={entry.review}
+                language={language}
+                verifiedLabel={entry.verifiedLabel ?? verifiedLabel}
+                variant="room"
+              />
+            </div>
           ))}
         </div>
 

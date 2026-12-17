@@ -3,11 +3,12 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import { request } from "../util/request";
 import { asList } from "../util/asList";
 import { useCatalogStore } from "./CatalogStore";
+import { BRANCH_SCOPE_CHANGED } from "../util/withBranchScope";
 
 export const useBranchStore = create()(
   persist(
     (set, get) => ({
-      selectedBranchId: null, // null = "All Branches", or integer ID
+      selectedBranchId: null,
       branches: [],
       branchScopeLocked: false,
       scopedBranchName: null,
@@ -19,14 +20,13 @@ export const useBranchStore = create()(
         if (branchScopeLocked && id === null) {
           return;
         }
-        const numericId = id === null || id === undefined || id === "all" ? null : Number(id);
+        const numericId =
+          id === null || id === undefined || id === "" || id === "all" ? null : Number(id);
         set({ selectedBranchId: numericId });
-
-        // Synchronize with CatalogStore so all existing modules remain in lockstep
-        try {
-          useCatalogStore.getState().setSelectedBranchId(numericId);
-        } catch {
-          // CatalogStore sync fallback
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent(BRANCH_SCOPE_CHANGED, { detail: { branchId: numericId } }),
+          );
         }
       },
 
@@ -49,7 +49,6 @@ export const useBranchStore = create()(
           ?? assigned[0]?.id
           ?? null;
 
-        // If user is super-admin or has global view permission, allow switching across all branches
         if (canBypassAll) {
           set({
             branchScopeLocked: false,
@@ -58,7 +57,6 @@ export const useBranchStore = create()(
           return;
         }
 
-        // For scoped users, lock to assigned branch
         if (primaryId) {
           const primaryBranch = assigned.find((b) => Number(b.id) === Number(primaryId));
           set({
@@ -66,13 +64,10 @@ export const useBranchStore = create()(
             branchScopeLocked: true,
             scopedBranchName: primaryBranch?.name ?? "Assigned Branch",
           });
-          try {
-            useCatalogStore.setState({
-              selectedBranchId: Number(primaryId),
-              branchScopeLocked: true,
-            });
-          } catch {
-            // fallback
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent(BRANCH_SCOPE_CHANGED, { detail: { branchId: Number(primaryId) } }),
+            );
           }
         }
       },

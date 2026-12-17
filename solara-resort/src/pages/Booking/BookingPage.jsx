@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useNavigate, Link, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMotionPresets } from '../../motion/useMotionPresets.js';
 import {
   Check,
@@ -21,10 +21,23 @@ import { useApp } from '../../context/AppContext.jsx';
 import { formatCurrency } from '../../util/currency.js';
 import { useBookingQuote, useCreateBooking } from '../../hooks/useBooking.js';
 import { useRoomDetail } from '../../hooks/useCatalog.js';
-import { buildSpecialRequests } from '../../util/mapBooking.js';
+import {
+  BOOKING_BALANCE_EPSILON,
+  DEFAULT_RESORT_CHECK_OUT_TIME,
+  buildSpecialRequests,
+  catalogRoomTypeName,
+  formatRoomTypeAndNumber,
+  mapCustomerBookingPayload,
+  quoteLineRoomTypeName,
+  resolveDisplayRoomType,
+  stayDateTime,
+} from '../../util/mapBooking.js';
 import { resolveSafeInternalPath } from '../../util/safeRedirect.js';
+import { createClientRequestId } from '../../util/clientRequestId.js';
+import { formatRooms } from '../../util/formatters.js';
 import {
   buildBookingReturnPath,
+  buildBookingPath,
   parseBookingQuery,
   validateBookingStay,
 } from '../../util/bookingSelection.js';
@@ -34,25 +47,90 @@ import {
   roomIdsFromSortKey,
   roomIdsSortKey,
 } from '../../util/roomIds.js';
+import {
+  buildRoomsAddPath,
+  buildRoomsChangePath,
+  clearBookingWizardStep,
+  clearReplacingRoomId,
+  getBookingWizardStep,
+  setBookingWizardStep,
+  setReplacingRoomId,
+} from '../../util/bookingRoomWorkflow.js';
 import { MultiRoomCart } from '../../components/booking/MultiRoomCart.jsx';
+import { BookingSummaryDrawer } from '../../components/booking/BookingSummaryDrawer.jsx';
+import { CancelRoomConfirmDialog } from '../../components/booking/CancelRoomConfirmDialog.jsx';
+import { BOOKING_AUTH_GATE } from '../../util/customerAuthOptions.js';
+import { abandonPendingCheckoutBooking } from '../../services/api/bookingApi.js';
+import {
+  clearPendingCheckoutBookingId,
+  getPendingCheckoutBookingId,
+  setPendingCheckoutBookingId,
+} from '../../util/checkoutSession.js';
+import {
+  releaseServerPendingCheckoutsExcept,
+  syncPendingCheckoutForSelection,
+} from '../../util/checkoutHoldSync.js';
+import {
+  addDaysToIso,
+  nightsBetweenLocalIso,
+  shiftStayForCheckIn,
+  todayLocalIso,
+} from '../../util/dateUtils.js';
+import { SITE_PAGE_TOP_STYLE } from '../../util/layoutMetrics.js';
+import { useDocumentMeta } from '../../hooks/useDocumentMeta.js';
+import ROUTES from '../../config/routes.js';
+import { Spinner } from '../../components/common/Spinner.jsx';
 
 export const BookingPage = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const urlSynced = useRef(false);
   const {
     bookingDraft,
     updateBookingDraft,
     removeRoomFromStay,
+    clearAllRoomsFromStay,
+    clearBookingDraft,
     registerBooking,
     user,
     currency,
     addToast,
     t,
     language,
+    localize,
+    ensureCustomerAuthenticated,
+    validateCustomerCoupon,
   } = useApp();
 
-  const [step, setStep] = useState(1);
+  const bookingStepOfLabel = useCallback(
+    (current, total = 3) =>
+      t('booking.stepOf', 'Step {current} of {total}', { current, total }),
+    [t]
+  );
+
+  useDocumentMeta({
+    title: t('booking.selection', 'Your Selection'),
+    description: t(
+      'booking.authGateDesc',
+      'Sign in or create a resident account to reserve rooms and complete your booking securely.'
+    ),
+    canonicalPath: `${ROUTES.booking}${location.search}`,
+    noindex: true,
+  });
+
+  const initialStep = useMemo(() => {
+    const urlStep = Number(searchParams.get('step'));
+    if (urlStep >= 1 && urlStep <= 4) return urlStep;
+    const sessionStep = getBookingWizardStep();
+    if (sessionStep >= 1 && sessionStep <= 4) return sessionStep;
+    return 1;
+  }, [searchParams]);
+
+  const [step, setStep] = useState(initialStep);
+
+  useEffect(() => {
+    setBookingWizardStep(step);
+  }, [step]);
   const { reduced, transition, duration } = useMotionPresets();
   const stepMotion = {
     initial: { opacity: 0, x: reduced ? 0 : 12 },
@@ -68,6 +146,8 @@ export const BookingPage = () => {
   const [arrivalTime, setArrivalTime] = useState('14:00');
 
   const [paymentMethod, setPaymentMethod] = useState('khqr');
+  const [roomToRemove, setRoomToRemove] = useState(null);
+  const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);
 
   const roomIdsKey = roomIdsSortKey(bookingDraft);
 
@@ -90,8 +170,14 @@ export const BookingPage = () => {
         })
         .filter(Boolean)
     );
-    return ids.map((id) => byId.get(id) || { id, name: '', image: '', resortName: '' });
+    return ids.map(
+      (id) => byId.get(id) || { id, name: '', image: '', resortName: '', type: '' }
+    );
   }, [selectedRoomIds, bookingDraft.roomSelections]);
+
+  const selectionByRoomId = useMemo(() => {
+    return new Map(roomSelections.map((row) => [Number(row.id), row]));
+  }, [roomSelections]);
 
   const { room: currentRoom } = useRoomDetail(selectedRoomIds[0] ?? bookingDraft.roomId);
 
@@ -141,7 +227,9 @@ export const BookingPage = () => {
     const currentId = currentRoom ? Number(currentRoom.id) : null;
     const currentRow = currentId ? byId.get(currentId) : null;
     const needsCurrentRoomMeta =
-      currentId != null && ids.includes(currentId) && !currentRow?.name;
+      currentId != null &&
+      ids.includes(currentId) &&
+      (!currentRow?.name || !currentRow?.type);
 
     if (!needsStructureSync && !needsCurrentRoomMeta) return;
 
@@ -158,6 +246,7 @@ export const BookingPage = () => {
               name: currentRoom.name,
               image: currentRoom.featuredImage,
               resortName: currentRoom.resortName,
+              type: row.type || catalogRoomTypeName(currentRoom),
             }
           : row
       );
@@ -166,7 +255,7 @@ export const BookingPage = () => {
     updateBookingDraft({ roomSelections: nextSelections });
   }, [currentRoom, roomIdsKey, bookingDraft.roomSelections, updateBookingDraft]);
 
-  const activeBranchId = bookingDraft.branchId || currentRoom?.branchId;
+  const quoteBranchId = bookingDraft.branchId || currentRoom?.branchId;
 
   const {
     quote,
@@ -174,26 +263,274 @@ export const BookingPage = () => {
     error: quoteError,
     roomAvailability,
     refetch: refetchQuote,
+    fetchQuoteNow,
   } = useBookingQuote({
     roomIdsKey,
-    branchId: activeBranchId,
+    branchId: quoteBranchId,
     checkIn: bookingDraft.checkIn,
     checkOut: bookingDraft.checkOut,
     adults: bookingDraft.adults,
     children: bookingDraft.children,
     couponCode: bookingDraft.couponCode,
+    arrivalTime,
   });
+
+  const activeBranchId = quoteBranchId || quote?.branchId;
+
+  useEffect(() => {
+    if (!quote) return;
+    const updates = {};
+    if (quote.branchId && Number(quote.branchId) !== Number(bookingDraft.branchId)) {
+      updates.branchId = Number(quote.branchId);
+    }
+    if (quote.resortId && Number(quote.resortId) !== Number(bookingDraft.resortId)) {
+      updates.resortId = Number(quote.resortId);
+    }
+    if (Object.keys(updates).length > 0) {
+      updateBookingDraft(updates);
+    }
+  }, [quote, bookingDraft.branchId, bookingDraft.resortId, updateBookingDraft]);
+
+  /** Room type name from admin RoomTypes (`room_types.name`) for cart display before/after quote. */
+  const cartSelections = useMemo(() => {
+    const lineById = new Map(
+      (quote?.roomLines || []).map((line) => [Number(line.room_id ?? line.id), line])
+    );
+
+    return roomSelections.map((row) => {
+      const id = Number(row.id);
+      const line = lineById.get(id);
+      const fromQuote = quoteLineRoomTypeName(line);
+      const fromCatalog =
+        currentRoom && Number(currentRoom.id) === id ? catalogRoomTypeName(currentRoom) : '';
+      const type = fromQuote || String(row.type || '').trim() || fromCatalog;
+      const branchName =
+        String(row.branchName || '').trim() ||
+        (currentRoom && Number(currentRoom.id) === id
+          ? currentRoom.branchName || currentRoom.raw?.branch?.name || ''
+          : '');
+      const merged = branchName ? { ...row, branchName } : row;
+      return type ? { ...merged, type } : merged;
+    });
+  }, [roomSelections, quote?.roomLines, currentRoom]);
 
   const { createBooking, submitting, submitPhase, resetSubmitPhase } = useCreateBooking();
 
+  // Submit guard + idempotency key for this booking attempt. The key stays stable across retries of the
+  // same selection and is only rotated when the selection has to change (e.g. availability changed).
+  const submitInFlight = useRef(false);
+  const clientRequestId = useRef(createClientRequestId());
+
+  const releaseStoredPendingCheckout = async () => {
+    if (!user) return;
+    await releaseServerPendingCheckoutsExcept(
+      null,
+      'Guest updated checkout selection before confirming'
+    );
+  };
+
   useEffect(() => {
-    if (urlSynced.current) return;
-    urlSynced.current = true;
+    if (!user || !bookingDraft.checkIn || !bookingDraft.checkOut || !selectedRoomIds.length) {
+      return;
+    }
+    syncPendingCheckoutForSelection({
+      roomIds: selectedRoomIds,
+      checkIn: bookingDraft.checkIn,
+      checkOut: bookingDraft.checkOut,
+    });
+  }, [
+    user,
+    bookingDraft.checkIn,
+    bookingDraft.checkOut,
+    roomIdsKey,
+    selectedRoomIds,
+  ]);
+
+  // Latest values for the URL <-> draft sync effects (read inside effects without re-triggering them).
+  const bookingDraftRef = useRef(bookingDraft);
+  const searchParamsRef = useRef(searchParams);
+  useEffect(() => {
+    bookingDraftRef.current = bookingDraft;
+    searchParamsRef.current = searchParams;
+  });
+
+  // URL -> draft. Runs on EVERY URL change (top-nav link to another room, back/forward, shared link),
+  // not just on first mount, so the selected room and the quote always follow the address bar.
+  useEffect(() => {
     const { updates, hasUpdates } = parseBookingQuery(searchParams);
-    if (hasUpdates) {
-      updateBookingDraft(updates);
+    if (!hasUpdates) return;
+
+    const fromUrl = { ...updates };
+    delete fromUrl.step; // wizard step is synced by its own effect below
+    const draft = bookingDraftRef.current;
+    const draftUpdates = {};
+
+    if (fromUrl.roomIds || fromUrl.roomId) {
+      const urlRoomKey = roomIdsSortKey(fromUrl);
+      if (urlRoomKey !== roomIdsSortKey(draft)) {
+        draftUpdates.roomIds = fromUrl.roomIds ?? [fromUrl.roomId];
+        draftUpdates.roomId = draftUpdates.roomIds[0];
+        // Room-specific metadata belongs to the previous room; clear it so it is re-derived
+        // from the newly selected room instead of leaking into the new quote / summary.
+        draftUpdates.roomName = '';
+        draftUpdates.roomImage = '';
+        draftUpdates.roomTypeId = null;
+        draftUpdates.resortName = '';
+        draftUpdates.branchName = '';
+        draftUpdates.branchId = null;
+      }
+    }
+
+    ['checkIn', 'checkOut', 'adults', 'children', 'couponCode', 'branchId'].forEach((key) => {
+      if (key in fromUrl && fromUrl[key] !== draft[key]) {
+        draftUpdates[key] = fromUrl[key];
+      }
+    });
+
+    if (Object.keys(draftUpdates).length > 0) {
+      updateBookingDraft(draftUpdates);
     }
   }, [searchParams, updateBookingDraft]);
+
+  useEffect(() => {
+    const urlStep = Number(searchParams.get('step'));
+    if (urlStep >= 1 && urlStep <= 3) {
+      setStep(urlStep);
+    }
+  }, [searchParams]);
+
+  // draft -> URL. Only fires when the *draft* (or wizard step) changes. A URL change alone must not
+  // write back: the URL -> draft effect above owns that direction, and writing here with a not-yet-updated
+  // draft would bounce the address bar back to the previous room.
+  const draftSyncSig = JSON.stringify([
+    roomIdsKey,
+    bookingDraft.checkIn,
+    bookingDraft.checkOut,
+    bookingDraft.adults,
+    bookingDraft.children,
+    bookingDraft.couponCode,
+    step,
+  ]);
+  const lastWrittenDraftSig = useRef(
+    // If we mounted on a URL that carries a booking selection, wait for it to be applied to the draft first.
+    parseBookingQuery(searchParams).hasUpdates ? draftSyncSig : null
+  );
+
+  useEffect(() => {
+    if (lastWrittenDraftSig.current === draftSyncSig) return;
+    lastWrittenDraftSig.current = draftSyncSig;
+    if (!selectedRoomIds.length) return;
+
+    const draft = bookingDraftRef.current;
+    const nextPath = buildBookingPath({
+      roomIds: selectedRoomIds,
+      checkIn: draft.checkIn,
+      checkOut: draft.checkOut,
+      adults: draft.adults,
+      children: draft.children,
+      couponCode: draft.couponCode,
+      step: step > 1 ? step : undefined,
+    });
+    const currentQuery = searchParamsRef.current.toString();
+    const currentPath = currentQuery ? `/booking?${currentQuery}` : '/booking';
+    if (nextPath !== currentPath) {
+      navigate(nextPath, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSyncSig]);
+
+  const handleChangeRoom = async (targetRoomId) => {
+    const id = Number(targetRoomId);
+    if (!id) return;
+    if (getPendingCheckoutBookingId()) {
+      await releaseStoredPendingCheckout();
+    }
+    setReplacingRoomId(id);
+    setBookingWizardStep(step);
+    navigate(
+      buildRoomsChangePath({
+        branchId: activeBranchId,
+        replaceRoomId: id,
+        checkIn: bookingDraft.checkIn,
+        checkOut: bookingDraft.checkOut,
+        adults: bookingDraft.adults,
+        children: bookingDraft.children,
+      })
+    );
+  };
+
+  const handleAddAnotherRoom = () => {
+    clearReplacingRoomId();
+    setBookingWizardStep(step);
+  };
+
+  const handleRequestRemoveRoom = (targetRoomId) => {
+    const id = Number(targetRoomId);
+    const fromCart = cartSelections.find((r) => Number(r.id) === id);
+    const fromSelections = roomSelections.find((r) => Number(r.id) === id);
+    const line = quote?.roomLines?.find((l) => Number(l.room_id ?? l.id) === id);
+    const roomNumber =
+      line?.room_number ??
+      line?.roomNumber ??
+      fromCart?.roomNumber ??
+      '';
+    setRoomToRemove(
+      fromCart ||
+        fromSelections || {
+          id,
+          name: bookingDraft.roomName || '',
+          type: '',
+          roomNumber,
+        }
+    );
+  };
+
+  const handleConfirmRemoveRoom = async () => {
+    if (!roomToRemove) return;
+    const targetRoomId = roomToRemove.id;
+    const isLastRoom = selectedRoomIds.length <= 1;
+
+    if (getPendingCheckoutBookingId()) {
+      await releaseStoredPendingCheckout();
+    }
+
+    removeRoomFromStay(targetRoomId);
+    setRoomToRemove(null);
+
+    if (isLastRoom) {
+      clearBookingDraft();
+      clearReplacingRoomId();
+      clearBookingWizardStep();
+      addToast(t('booking.draftClearedReturnCatalog'), 'info');
+      navigate(addRoomsBrowsePath);
+    } else {
+      addToast(t('booking.roomRemoved'), 'info');
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    setClearAllConfirmOpen(false);
+
+    if (getPendingCheckoutBookingId()) {
+      await releaseStoredPendingCheckout();
+    }
+
+    clearBookingDraft();
+    clearReplacingRoomId();
+    clearBookingWizardStep();
+
+    addToast(t('booking.allRoomsRemovedReturnCatalog'), 'info');
+
+    navigate(addRoomsBrowsePath);
+  };
+
+  const addRoomsBrowsePath = buildRoomsAddPath({
+    branchId: activeBranchId,
+    checkIn: bookingDraft.checkIn,
+    checkOut: bookingDraft.checkOut,
+    adults: bookingDraft.adults,
+    children: bookingDraft.children,
+  });
 
   useEffect(() => {
     if (user) {
@@ -207,7 +544,7 @@ export const BookingPage = () => {
 
   if (!selectedRoomIds.length) {
     return (
-      <div className="w-full min-h-screen pt-32 pb-24 px-4">
+      <div className="w-full min-h-dvh pb-page-safe px-4" style={SITE_PAGE_TOP_STYLE}>
         <EmptyState
           title={t('booking.noRoomTitle', 'Select an accommodation first')}
           description={t(
@@ -221,8 +558,14 @@ export const BookingPage = () => {
     );
   }
 
-  const displayRoomName = bookingDraft.roomName;
-  const displayResortName = bookingDraft.resortName;
+  // Re-localize from the live catalog object so a language switch updates names immediately
+  // (the persisted draft keeps whichever language was active when the room was picked).
+  const localizedCurrentRoom = currentRoom ? localize(currentRoom) : null;
+  const displayRoomName =
+    selectedRoomIds.length > 1
+      ? formatRooms(selectedRoomIds.length, language)
+      : localizedCurrentRoom?.name || bookingDraft.roomName;
+  const displayResortName = localizedCurrentRoom?.resortName || bookingDraft.resortName;
 
   const stayValidation = validateBookingStay({
     roomId: bookingDraft.roomId,
@@ -230,6 +573,7 @@ export const BookingPage = () => {
     checkIn: bookingDraft.checkIn,
     checkOut: bookingDraft.checkOut,
     adults: bookingDraft.adults,
+    t,
   });
 
   const handleNextStep = async () => {
@@ -253,12 +597,15 @@ export const BookingPage = () => {
 
     if (step === 2) {
       if (!firstName || !lastName || !email || !phone) {
-        addToast(
-          language === 'km'
-            ? 'សូមបំពេញព័ត៌មានភ្ញៀវដែលចាំបាច់ទាំងអស់។'
-            : 'Please complete all required guest contact fields.',
-          'error'
-        );
+        addToast(t('booking.guestFieldsRequired'), 'error');
+        return;
+      }
+      if (quoteLoading) {
+        addToast(t('booking.quoteLoading', 'Calculating your stay total…'), 'info');
+        return;
+      }
+      if (quoteError || !quote) {
+        addToast(quoteError || t('booking.quoteRequired', 'A valid quote is required to continue.'), 'error');
         return;
       }
       setStep(3);
@@ -267,72 +614,134 @@ export const BookingPage = () => {
     }
 
     if (step === 3) {
-      if (submitting) return;
+      // Ref lock (not state): closes the window between the click and `submitting` flipping to true,
+      // e.g. while releaseStoredPendingCheckout() is awaited below.
+      if (submitting || submitInFlight.current) return;
+      submitInFlight.current = true;
+      try {
+        if (!user) {
+          const next = resolveSafeInternalPath(buildBookingReturnPath(searchParams));
+          ensureCustomerAuthenticated({
+            ...BOOKING_AUTH_GATE,
+            returnPath: next,
+          });
+          return;
+        }
+        if (quoteLoading) {
+          addToast(t('booking.quoteLoading', 'Calculating your stay total…'), 'info');
+          return;
+        }
 
-      if (!user) {
-        const next = resolveSafeInternalPath(buildBookingReturnPath(searchParams));
-        navigate(`/login?next=${encodeURIComponent(next)}`);
-        return;
-      }
-      if (!quote) {
-        addToast(t('booking.quoteRequired', 'A valid quote is required to continue.'), 'error');
-        return;
-      }
-
-      const special = buildSpecialRequests({
-        firstName,
-        lastName,
-        email,
-        phone,
-        arrivalTime,
-        specialRequests,
-      });
-
-      const coupon = (bookingDraft.couponCode || '').trim();
-
-      const branchId = quote?.branchId || activeBranchId;
-      const result = await createBooking({
-        resort_id: quote?.resortId || bookingDraft.resortId,
-        ...(branchId ? { branch_id: Number(branchId) } : {}),
-        room_ids: selectedRoomIds,
-        check_in: bookingDraft.checkIn,
-        check_out: bookingDraft.checkOut,
-        adults: bookingDraft.adults,
-        children: bookingDraft.children,
-        ...(coupon ? { coupon_code: coupon } : {}),
-        special_requests: special,
-        source: 'website',
-      });
-
-      if (!result.ok) {
-        resetSubmitPhase();
-        if (result.availabilityChanged) {
-          setStep(1);
-          refetchQuote();
+        let quoteForSubmit = quote;
+        if (!quoteForSubmit) {
+          quoteForSubmit = await fetchQuoteNow();
+        }
+        if (!quoteForSubmit) {
           addToast(
-            result.error ||
-              t(
-                'booking.availabilityChanged',
-                'This room is no longer available for the selected dates. Your quote has been refreshed.'
-              ),
+            quoteError || t('booking.quoteRequired', 'A valid quote is required to continue.'),
             'error'
           );
-        } else {
-          addToast(result.error, 'error');
+          return;
         }
-        return;
-      }
 
-      const saved = result.booking;
-      registerBooking(saved);
-      addToast(t('booking.created', 'Your reservation has been saved.'), 'success');
+        await releaseStoredPendingCheckout();
 
-      const bookingRef = saved.apiId;
+        const special = buildSpecialRequests({
+          firstName,
+          lastName,
+          email,
+          phone,
+          arrivalTime,
+          specialRequests,
+        });
 
-      if (paymentMethod === 'khqr') {
-        navigate(`/payment?bookingId=${bookingRef}`);
-      } else {
-        navigate(`/booking-confirm?bookingId=${bookingRef}`);
+        const coupon = (bookingDraft.couponCode || '').trim();
+
+        const branchId = quoteForSubmit.branchId || activeBranchId;
+        const finalCheckIn = stayDateTime(
+          bookingDraft.checkIn,
+          bookingDraft.estimatedArrival || arrivalTime || '14:00'
+        );
+        const finalCheckOut = stayDateTime(bookingDraft.checkOut, DEFAULT_RESORT_CHECK_OUT_TIME);
+        const result = await createBooking(
+          mapCustomerBookingPayload(
+            {
+              resort_id: quoteForSubmit.resortId || bookingDraft.resortId,
+              ...(branchId ? { branch_id: Number(branchId) } : {}),
+              room_ids: selectedRoomIds,
+              check_in: finalCheckIn,
+              check_out: finalCheckOut,
+              adults: bookingDraft.adults,
+              children: bookingDraft.children,
+              ...(coupon ? { coupon_code: coupon } : {}),
+              special_requests: special,
+              client_request_id: clientRequestId.current,
+              source: 'website',
+              payment_channel:
+                paymentMethod === 'counter'
+                  ? 'pay_at_resort'
+                  : paymentMethod === 'khqr'
+                    ? 'online'
+                    : 'online',
+            },
+            { ...bookingDraft, estimatedArrival: bookingDraft.estimatedArrival || arrivalTime }
+          )
+        );
+
+        if (!result.ok) {
+          resetSubmitPhase();
+          if (result.availabilityChanged) {
+            clientRequestId.current = createClientRequestId();
+            setStep(1);
+            refetchQuote();
+            addToast(
+              result.error ||
+                t(
+                  'booking.availabilityChanged',
+                  'This room is no longer available for the selected dates. Your quote has been refreshed.'
+                ),
+              'error'
+            );
+          } else {
+            addToast(result.error, 'error');
+          }
+          return;
+        }
+
+        const saved = result.booking;
+        registerBooking(saved);
+
+        if (saved.status === 'confirmed') {
+          clearPendingCheckoutBookingId();
+        } else if (saved.apiId) {
+          setPendingCheckoutBookingId(saved.apiId);
+        }
+
+        addToast(t('booking.created', 'Your reservation has been saved.'), 'success');
+
+        const bookingRef = saved.apiId;
+
+        // `saved` is the mapped booking (pricing.totalUSD); fall back to raw API fields defensively.
+        const bookingTotal = Number(
+          saved?.pricing?.totalUSD ?? saved?.raw?.total_amount ?? saved?.total_amount ?? 0
+        );
+
+        // Free ($0.00) or auto-confirmed stays have nothing to pay: never route to /payment.
+        if (bookingTotal <= BOOKING_BALANCE_EPSILON || saved.status === 'confirmed') {
+          clearPendingCheckoutBookingId();
+          clearBookingDraft();
+          navigate(`/booking-confirm?bookingId=${bookingRef}`);
+          return;
+        }
+
+        if (paymentMethod === 'khqr' || paymentMethod === 'card') {
+          const channelQuery = paymentMethod === 'card' ? '&channel=card' : '';
+          navigate(`/payment?bookingId=${bookingRef}${channelQuery}`);
+        } else {
+          navigate(`/booking-confirm?bookingId=${bookingRef}`);
+        }
+      } finally {
+        submitInFlight.current = false;
       }
     }
   };
@@ -344,23 +753,8 @@ export const BookingPage = () => {
     { num: 4, label: t('booking.confirmation', 'Confirmation') },
   ];
 
-  const summaryLines = quote
-    ? [
-        {
-          label: t('booking.roomStay', 'Room & stay'),
-          value: quote.roomStayTotal > 0 ? quote.roomStayTotal : quote.subtotal,
-        },
-        { label: t('booking.subtotal', 'Subtotal'), value: quote.subtotal },
-        ...(quote.discount > 0
-          ? [{ label: t('booking.discount', 'Discount'), value: -quote.discount }]
-          : []),
-        { label: t('booking.serviceFee', 'Resort Service Fee'), value: quote.serviceCharge },
-        { label: t('booking.tax', 'Government Tax & Levies'), value: quote.tax },
-      ]
-    : [];
-
   return (
-    <div className="w-full min-h-screen pt-28 pb-24 bg-bg">
+    <div className="w-full min-h-dvh pb-page-safe bg-bg" style={SITE_PAGE_TOP_STYLE}>
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="mb-12">
           <div className="flex items-center justify-between max-w-2xl mx-auto relative">
@@ -409,63 +803,49 @@ export const BookingPage = () => {
                 transition={transition(duration.page)}
                 className="bg-surface border border-border p-6 sm:p-8 rounded-[var(--radius-card)] space-y-6 text-left"
               >
-                <div className="flex items-center justify-between pb-4 border-b border-border">
-                  <div>
-                    <span className="text-xs uppercase tracking-[0.2em] text-gold font-medium block">
-                      {language === 'km' ? 'ជំហាន ១ នៃ ៣' : 'Step 1 of 3'}
-                    </span>
-                    <h2 className="text-2xl font-serif font-bold text-text">
-                      {t('booking.reviewSelected', 'Review Selected Quarters')}
-                    </h2>
-                  </div>
-                  <Link to="/rooms" className="text-xs text-gold hover:underline">
-                    {selectedRoomIds.length > 1
-                      ? t('booking.addAnotherRoom', 'Add another room')
-                      : t('booking.changeRoom', 'Change Room')}
-                  </Link>
+                <div className="pb-4 border-b border-border">
+                  <span className="text-xs uppercase tracking-[0.2em] text-gold font-medium block">
+                    {bookingStepOfLabel(1)}
+                  </span>
+                  <h2 className="text-2xl font-serif font-bold text-text mt-0">
+                    {t('booking.reviewSelected', 'Review Selected Quarters')}
+                  </h2>
                 </div>
 
                 <MultiRoomCart
                   selections={
-                    roomSelections.length
-                      ? roomSelections
+                    cartSelections.length
+                      ? cartSelections
                       : currentRoom
                         ? [
                             {
                               id: currentRoom.id,
-                              name: displayRoomName,
-                              image: bookingDraft.roomImage,
+                              name: displayRoomName || currentRoom.name,
+                              image: bookingDraft.roomImage || currentRoom.featuredImage,
+                              resortName: currentRoom.resortName,
+                              branchName:
+                                currentRoom.branchName ||
+                                bookingDraft.branchName ||
+                                currentRoom.raw?.branch?.name ||
+                                '',
+                              type: catalogRoomTypeName(currentRoom),
                             },
                           ]
                         : []
                   }
                   roomLines={quote?.roomLines}
                   currency={currency}
-                  onRemove={removeRoomFromStay}
+                  onRemove={handleRequestRemoveRoom}
+                  onChangeRoom={handleChangeRoom}
+                  onAddRooms={handleAddAnotherRoom}
+                  onClearAll={() => setClearAllConfirmOpen(true)}
+                  adults={bookingDraft.adults}
+                  children={bookingDraft.children}
+                  addRoomsPath={addRoomsBrowsePath}
                   t={t}
                   language={language}
+                  defaultBranchName={bookingDraft.branchName || ''}
                 />
-
-                {selectedRoomIds.length === 1 && (
-                  <div className="flex flex-col sm:flex-row gap-6 items-start">
-                    {bookingDraft.roomImage && (
-                      <img
-                        src={bookingDraft.roomImage}
-                        alt={displayRoomName}
-                        className="w-full sm:w-48 aspect-[16/10] rounded-[var(--radius-button)] object-cover border border-border shrink-0"
-                      />
-                    )}
-                    <div className="space-y-1.5 flex-1">
-                      <span className="text-[10px] uppercase tracking-[0.2em] text-gold font-bold block">
-                        Solara Resort & Spa
-                      </span>
-                      <span className="text-xs text-slate-300 font-medium block">
-                        {displayResortName || currentRoom?.resortName || 'Sanctuary Branch'}
-                      </span>
-                      <h3 className="text-xl font-serif font-bold text-text">{displayRoomName}</h3>
-                    </div>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-[var(--radius-button)] bg-bg border border-border/80 text-xs">
                   <div className="space-y-1">
@@ -475,7 +855,19 @@ export const BookingPage = () => {
                     <input
                       type="date"
                       value={bookingDraft.checkIn}
-                      onChange={(e) => updateBookingDraft({ checkIn: e.target.value })}
+                      min={todayLocalIso()}
+                      onChange={(e) => {
+                        const shifted = shiftStayForCheckIn(
+                          e.target.value,
+                          bookingDraft.checkIn,
+                          bookingDraft.checkOut
+                        );
+                        updateBookingDraft({
+                          checkIn: shifted.checkIn,
+                          checkOut: shifted.checkOut,
+                          nights: shifted.nights,
+                        });
+                      }}
                       className="w-full bg-surface border border-border text-text rounded p-2 focus:outline-none focus:border-gold"
                     />
                   </div>
@@ -486,7 +878,15 @@ export const BookingPage = () => {
                     <input
                       type="date"
                       value={bookingDraft.checkOut}
-                      onChange={(e) => updateBookingDraft({ checkOut: e.target.value })}
+                      min={addDaysToIso(bookingDraft.checkIn || todayLocalIso(), 1)}
+                      onChange={(e) => {
+                        const newOut = e.target.value;
+                        if (!newOut || newOut <= bookingDraft.checkIn) return;
+                        updateBookingDraft({
+                          checkOut: newOut,
+                          nights: nightsBetweenLocalIso(bookingDraft.checkIn, newOut),
+                        });
+                      }}
                       className="w-full bg-surface border border-border text-text rounded p-2 focus:outline-none focus:border-gold"
                     />
                   </div>
@@ -524,19 +924,6 @@ export const BookingPage = () => {
                       ))}
                     </select>
                   </div>
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="text-[10px] uppercase text-muted font-medium block">
-                      {t('booking.promoCode', 'Promo / coupon code')}
-                    </label>
-                    <input
-                      type="text"
-                      value={bookingDraft.couponCode || ''}
-                      onChange={(e) => updateBookingDraft({ couponCode: e.target.value })}
-                      placeholder={t('booking.promoPlaceholder', 'Optional')}
-                      className="w-full bg-surface border border-border text-text rounded p-2 focus:outline-none focus:border-gold text-sm"
-                      autoComplete="off"
-                    />
-                  </div>
                 </div>
 
                 {roomAvailability?.length > 0 ? (
@@ -563,15 +950,16 @@ export const BookingPage = () => {
                     size="md"
                     onClick={handleNextStep}
                     disabled={quoteLoading}
-                    rightIcon={
-                      quoteLoading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <ArrowRight className="w-4 h-4" />
-                      )
-                    }
+                    rightIcon={quoteLoading ? undefined : <ArrowRight className="w-4 h-4" />}
                   >
-                    {t('booking.proceedGuest', 'Proceed to Guest Details')}
+                    {quoteLoading ? (
+                      <span className="inline-flex items-center gap-2">
+                        <Spinner iconOnly iconClassName="w-4 h-4 text-stone-950" />
+                        {t('booking.calculatingQuote', 'Updating rate...')}
+                      </span>
+                    ) : (
+                      t('booking.proceedGuest', 'Proceed to Guest Details')
+                    )}
                   </Button>
                 </div>
               </motion.div>
@@ -587,7 +975,7 @@ export const BookingPage = () => {
                 <div className="flex items-center justify-between pb-4 border-b border-border">
                   <div>
                     <span className="text-xs uppercase tracking-[0.2em] text-gold font-medium block">
-                      {language === 'km' ? 'ជំហាន ២ នៃ ៣' : 'Step 2 of 3'}
+                      {bookingStepOfLabel(2)}
                     </span>
                     <h2 className="text-2xl font-serif font-bold text-text">
                       {t('booking.residentLogistics', 'Resident Contact & Logistics')}
@@ -690,7 +1078,7 @@ export const BookingPage = () => {
                 <div className="flex items-center justify-between pb-4 border-b border-border">
                   <div>
                     <span className="text-xs uppercase tracking-[0.2em] text-gold font-medium block">
-                      {language === 'km' ? 'ជំហាន ៣ នៃ ៣' : 'Step 3 of 3'}
+                      {bookingStepOfLabel(3)}
                     </span>
                     <h2 className="text-2xl font-serif font-bold text-text">
                       {t('booking.chooseSettlement', 'Choose Settlement Method')}
@@ -752,17 +1140,24 @@ export const BookingPage = () => {
 
                   <label
                     onClick={() => setPaymentMethod('card')}
-                    className={`flex items-start gap-4 p-4 rounded-[var(--radius-button)] border transition-all cursor-pointer opacity-60 ${
-                      paymentMethod === 'card' ? 'bg-gold/10 border-gold' : 'bg-surface border-border'
+                    className={`flex items-start gap-4 p-4 rounded-[var(--radius-button)] border transition-all cursor-pointer ${
+                      paymentMethod === 'card'
+                        ? 'bg-gold/10 border-gold shadow-md'
+                        : 'bg-surface border-border hover:border-gold/40'
                     }`}
                   >
-                    <input type="radio" name="payment" checked={paymentMethod === 'card'} readOnly className="mt-1 accent-gold" disabled />
+                    <input type="radio" name="payment" checked={paymentMethod === 'card'} readOnly className="mt-1 accent-gold" />
                     <div className="space-y-1 flex-1">
                       <span className="font-bold text-sm text-text flex items-center gap-2">
                         <CreditCard className="w-4 h-4 text-gold" />
                         {t('booking.cardTitle', 'International Credit / Debit Card')}
                       </span>
-                      <p className="text-[11px] text-muted">{t('booking.cardSoon', 'Card checkout is not available on the guest site yet.')}</p>
+                      <p className="text-[11px] text-muted leading-relaxed">
+                        {t(
+                          'booking.cardDesc',
+                          'Pay securely via Credit/Debit Card (Stripe) or Bakong KHQR upon confirming your stay.',
+                        )}
+                      </p>
                     </div>
                   </label>
                 </div>
@@ -775,7 +1170,7 @@ export const BookingPage = () => {
                     variant="gold"
                     size="lg"
                     onClick={handleNextStep}
-                    disabled={submitting || submitPhase === 'success' || paymentMethod === 'card'}
+                    disabled={submitting || submitPhase === 'success'}
                   >
                     {submitPhase === 'success'
                       ? t('booking.saved', 'Reservation saved')
@@ -783,7 +1178,9 @@ export const BookingPage = () => {
                         ? t('booking.submitting', 'Saving reservation…')
                         : paymentMethod === 'khqr'
                           ? t('booking.generateQr', 'Confirm & Continue to KHQR')
-                          : t('booking.authorizeConfirm', 'Confirm Reservation')}
+                          : paymentMethod === 'card'
+                            ? t('booking.continuePayment', 'Continue to Payment')
+                            : t('booking.authorizeConfirm', 'Confirm Reservation')}
                   </Button>
                 </div>
               </motion.div>
@@ -792,107 +1189,57 @@ export const BookingPage = () => {
           </div>
 
           <aside className="space-y-6">
-            <div className="sticky top-28 bg-surface border border-border p-6 rounded-[var(--radius-card)] shadow-xl space-y-6 text-left">
-              <span className="text-xs uppercase tracking-wider text-gold font-semibold block pb-2 border-b border-border">
-                {t('booking.summaryTitle', 'Reservation Summary')}
-              </span>
+            <BookingSummaryDrawer
+              t={t}
+              language={language}
+              currency={currency}
+              quote={quote}
+              quoteLoading={quoteLoading}
+              bookingDraft={bookingDraft}
+              updateBookingDraft={updateBookingDraft}
+              validateCustomerCoupon={validateCustomerCoupon}
+              addToast={addToast}
+              refetchQuote={refetchQuote}
+              displayRoomName={displayRoomName}
+              displayResortName={displayResortName}
+              selectionByRoomId={selectionByRoomId}
+              resolveDisplayRoomType={resolveDisplayRoomType}
+              formatRoomTypeAndNumber={formatRoomTypeAndNumber}
+            />
 
-              <div className="space-y-3 text-xs">
-                <div>
-                  <span className="font-serif font-bold text-sm text-text block">{displayRoomName}</span>
-                  <span className="text-muted block">{displayResortName}</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 p-3 rounded bg-bg border border-border/80">
-                  <div>
-                    <span className="text-[10px] uppercase text-muted block">{t('common.date', 'Dates')}</span>
-                    <span className="font-medium text-text">
-                      {bookingDraft.checkIn} to {bookingDraft.checkOut}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase text-muted block">{t('activities.duration', 'Duration')}</span>
-                    <span className="font-medium text-text">
-                      {quote?.nights ?? '—'}{' '}
-                      {quote?.nights === 1 ? t('common.night', 'Night') : t('common.nights', 'Nights')}
-                    </span>
-                  </div>
-                </div>
-
-                {quoteLoading && (
-                  <p className="text-muted flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {t('booking.quoteLoading', 'Calculating your stay total…')}
-                  </p>
-                )}
-
-                {quote && !quoteLoading && quote.roomLines?.length > 1 && (
-                  <div className="space-y-1.5 pt-2 border-t border-border/80">
-                    {quote.roomLines.map((line) => (
-                      <div
-                        key={line.room_id ?? line.id}
-                        className="flex justify-between text-[11px] text-muted"
-                      >
-                        <span className="truncate pr-2">
-                          {line.room_number || line.name || t('booking.room', 'Room')}
-                        </span>
-                        <span className="text-text-secondary shrink-0">
-                          {formatCurrency(
-                            Number(line.gross_subtotal ?? line.subtotal ?? 0),
-                            currency
-                          )}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {quote && !quoteLoading && (
-                  <>
-                    <div className="space-y-2 pt-2 border-t border-border/80">
-                      {summaryLines.map((line) => (
-                        <div key={line.label} className="flex justify-between text-muted">
-                          <span>{line.label}</span>
-                          <span
-                            className={
-                              line.value < 0 ? 'text-emerald-400' : undefined
-                            }
-                          >
-                            {line.value < 0 ? '−' : ''}
-                            {formatCurrency(Math.abs(line.value), currency)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="pt-3 border-t border-border flex justify-between items-baseline">
-                      <div>
-                        <span className="text-sm font-bold text-text block">{t('common.totalDue', 'Total Due')}</span>
-                        <span className="text-[10px] text-muted">≈ ៛{quote.totalKHR.toLocaleString()} KHR</span>
-                      </div>
-                      <span className="text-xl font-bold font-serif text-gold">
-                        {formatCurrency(quote.total, currency)}
-                      </span>
-                    </div>
-                  </>
-                )}
+            <div className="p-3.5 rounded bg-surface-elevated border border-border/80 text-[11px] text-muted space-y-1.5">
+              <div className="flex items-center gap-1.5 text-text font-medium">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>{t('booking.quoteGuarantee', 'Authoritative quote from Solara')}</span>
               </div>
-
-              <div className="p-3.5 rounded bg-surface-elevated border border-border/80 text-[11px] text-muted space-y-1.5">
-                <div className="flex items-center gap-1.5 text-text font-medium">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>{t('booking.quoteGuarantee', 'Authoritative quote from Solara')}</span>
-                </div>
-                <p>
-                  {t(
-                    'booking.quoteGuaranteeDesc',
-                    'Totals include resort taxes and service charges as configured by the property. Final amount is re-verified when your booking is saved.'
-                  )}
-                </p>
-              </div>
+              <p>
+                {t(
+                  'booking.quoteGuaranteeDesc',
+                  'Totals include resort taxes and service charges as configured by the property. Final amount is re-verified when your booking is saved.'
+                )}
+              </p>
             </div>
           </aside>
         </div>
       </div>
+      <CancelRoomConfirmDialog
+        isOpen={Boolean(roomToRemove)}
+        onClose={() => setRoomToRemove(null)}
+        onConfirm={handleConfirmRemoveRoom}
+        room={roomToRemove}
+        isLastRoom={selectedRoomIds.length <= 1}
+        hasPendingHold={Boolean(getPendingCheckoutBookingId())}
+        t={t}
+      />
+      <CancelRoomConfirmDialog
+        isOpen={clearAllConfirmOpen}
+        onClose={() => setClearAllConfirmOpen(false)}
+        onConfirm={handleConfirmClearAll}
+        isClearAll
+        roomCount={selectedRoomIds.length}
+        hasPendingHold={Boolean(getPendingCheckoutBookingId())}
+        t={t}
+      />
     </div>
   );
 };

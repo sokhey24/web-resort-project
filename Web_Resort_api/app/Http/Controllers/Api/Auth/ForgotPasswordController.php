@@ -37,45 +37,9 @@ class ForgotPasswordController extends Controller
         }
         RateLimiter::hit($key, 600);
 
-        $smtpPass = (string) config('mail.mailers.smtp.password', '');
         $mailConfigured = $this->isMailConfigured();
-        // #region agent log
-        file_put_contents(base_path('../debug-432b20.log'), json_encode([
-            'sessionId' => '432b20',
-            'runId' => 'post-fix',
-            'hypothesisId' => 'A',
-            'location' => 'ForgotPasswordController.php:sendOtp',
-            'message' => 'sendOtp mail config snapshot',
-            'data' => [
-                'mailer' => config('mail.default'),
-                'host' => config('mail.mailers.smtp.host'),
-                'port' => config('mail.mailers.smtp.port'),
-                'scheme' => config('mail.mailers.smtp.scheme'),
-                'encryption_env' => env('MAIL_ENCRYPTION'),
-                'username_set' => filled(config('mail.mailers.smtp.username')),
-                'password_set' => $smtpPass !== '',
-                'password_len' => strlen($smtpPass),
-                'password_has_spaces' => str_contains($smtpPass, ' '),
-                'from' => config('mail.from.address'),
-                'mail_configured' => $mailConfigured,
-                'queue' => config('queue.default'),
-            ],
-            'timestamp' => (int) (microtime(true) * 1000),
-        ]).PHP_EOL, FILE_APPEND);
-        // #endregion
 
         if (!$mailConfigured) {
-            // #region agent log
-            file_put_contents(base_path('../debug-432b20.log'), json_encode([
-                'sessionId' => '432b20',
-                'runId' => 'post-fix',
-                'hypothesisId' => 'B',
-                'location' => 'ForgotPasswordController.php:sendOtp',
-                'message' => 'isMailConfigured returned false',
-                'data' => ['branch' => 'not_configured'],
-                'timestamp' => (int) (microtime(true) * 1000),
-            ]).PHP_EOL, FILE_APPEND);
-            // #endregion
             return response()->json([
                 'success' => false,
                 'message' => 'Email service is not configured. Please contact the administrator.',
@@ -84,59 +48,18 @@ class ForgotPasswordController extends Controller
 
         // Email enumeration protection — always return same response
         $user = User::where('email', $request->email)->first();
-        // #region agent log
-        file_put_contents(base_path('../debug-432b20.log'), json_encode([
-            'sessionId' => '432b20',
-            'runId' => 'post-fix',
-            'hypothesisId' => 'C',
-            'location' => 'ForgotPasswordController.php:sendOtp',
-            'message' => 'user lookup result',
-            'data' => ['user_found' => (bool) $user],
-            'timestamp' => (int) (microtime(true) * 1000),
-        ]).PHP_EOL, FILE_APPEND);
-        // #endregion
 
         if ($user) {
             try {
                 $this->generateAndSendOtp($user);
             } catch (\Symfony\Component\Mailer\Exception\TransportException $e) {
                 \Log::error('OTP SMTP transport error: ' . $e->getMessage());
-                // #region agent log
-                file_put_contents(base_path('../debug-432b20.log'), json_encode([
-                    'sessionId' => '432b20',
-                    'runId' => 'post-fix',
-                    'hypothesisId' => 'A',
-                    'location' => 'ForgotPasswordController.php:sendOtp:catch',
-                    'message' => 'SMTP TransportException',
-                    'data' => [
-                        'exception' => get_class($e),
-                        'error' => $e->getMessage(),
-                    ],
-                    'timestamp' => (int) (microtime(true) * 1000),
-                ]).PHP_EOL, FILE_APPEND);
-                // #endregion
                 return response()->json([
                     'success' => false,
                     'message' => 'Unable to send the verification email. Please try again later.',
                 ], 503);
             } catch (\Exception $e) {
                 \Log::error('OTP mail failed: ' . $e->getMessage());
-                // #region agent log
-                file_put_contents(base_path('../debug-432b20.log'), json_encode([
-                    'sessionId' => '432b20',
-                    'runId' => 'post-fix',
-                    'hypothesisId' => 'D',
-                    'location' => 'ForgotPasswordController.php:sendOtp:catch',
-                    'message' => 'generic exception during OTP send',
-                    'data' => [
-                        'exception' => get_class($e),
-                        'error' => $e->getMessage(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                    ],
-                    'timestamp' => (int) (microtime(true) * 1000),
-                ]).PHP_EOL, FILE_APPEND);
-                // #endregion
                 return response()->json([
                     'success' => false,
                     'message' => 'Unable to send the verification email. Please try again later.',
@@ -364,17 +287,6 @@ class ForgotPasswordController extends Controller
             'attempts'     => 0,
             'used'         => false,
         ]);
-        // #region agent log
-        file_put_contents(base_path('../debug-432b20.log'), json_encode([
-            'sessionId' => '432b20',
-            'runId' => 'post-fix',
-            'hypothesisId' => 'E',
-            'location' => 'ForgotPasswordController.php:generateAndSendOtp',
-            'message' => 'OTP row created, sending mail',
-            'data' => ['otp_stored_hashed' => true, 'expiry_minutes' => self::OTP_EXPIRY_MINUTES],
-            'timestamp' => (int) (microtime(true) * 1000),
-        ]).PHP_EOL, FILE_APPEND);
-        // #endregion
 
         try {
             Mail::to($user->email)->send(new PasswordResetOtpMail(

@@ -11,8 +11,13 @@ class AdminUserSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->isProduction()) {
+            $this->command?->warn('Skipping AdminUserSeeder in production (use artisan tinker or an explicit admin creation command).');
+            return;
+        }
+
         $accounts = [
-            ['name' => 'Admin',       'email' => 'admin123@gmail.com',      'phone' => '02099990001', 'role' => 'admin',              'password' => '12345678'],
+            ['name' => 'Admin',       'email' => 'admin123@gmail.com',      'phone' => '02099990001', 'role' => 'super_admin',        'password' => '12345678'],
             ['name' => 'Sokhy Vann',  'email' => 'sokhyvann247@gmail.com',  'phone' => '02099990002', 'role' => 'resort_manager',     'password' => 'password'],
             ['name' => 'Sok',         'email' => 'sok123@gmail.com',        'phone' => '02099990003', 'role' => 'resort_staff',       'password' => 'password'],
             ['name' => 'Reaksa',      'email' => 'reaksa123@gmail.com',     'phone' => '02099990004', 'role' => 'restaurant_manager', 'password' => 'password'],

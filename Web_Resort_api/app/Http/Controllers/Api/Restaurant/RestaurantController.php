@@ -9,8 +9,8 @@ use App\Services\BranchAccessService;
 use App\Services\ResortAccessService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Support\MediaDisk;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class RestaurantController extends Controller
@@ -18,7 +18,12 @@ class RestaurantController extends Controller
     public function __construct(
         protected BranchAccessService $branchAccess,
         protected ResortAccessService $resortAccess,
-    ) {}
+    ) {
+        $this->middleware('permission:admin.restaurant.view|admin.restaurand.view|restaurant.dashboard.view')
+            ->only(['index', 'show']);
+        $this->middleware('permission:admin.restaurant.update|admin.restaurand.update')
+            ->only(['store', 'update', 'destroy']);
+    }
 
     public function index(Request $request): JsonResponse
     {
@@ -41,7 +46,7 @@ class RestaurantController extends Controller
         }
 
         $restaurants = $query->get()->map(function ($r) {
-            $r->logo_url = $r->logo ? Storage::disk('public')->url($r->logo) : null;
+            $r->logo_url = $r->logo ? MediaDisk::url($r->logo) : null;
 
             return $r;
         });
@@ -77,11 +82,11 @@ class RestaurantController extends Controller
         }
 
         if ($request->hasFile('logo')) {
-            $data['logo'] = $request->file('logo')->store('restaurants/logos', 'public');
+            $data['logo'] = $request->file('logo')->store('restaurants/logos', MediaDisk::DISK);
         }
 
         $restaurant = Restaurant::create($data);
-        $restaurant->logo_url = $restaurant->logo ? Storage::disk('public')->url($restaurant->logo) : null;
+        $restaurant->logo_url = $restaurant->logo ? MediaDisk::url($restaurant->logo) : null;
 
         return response()->json(['message' => 'Restaurant created successfully', 'restaurant' => $restaurant], 201);
     }
@@ -89,7 +94,7 @@ class RestaurantController extends Controller
     public function show(Request $request, Restaurant $restaurant): JsonResponse
     {
         $this->assertRestaurantAccessible($request, $restaurant);
-        $restaurant->logo_url = $restaurant->logo ? Storage::disk('public')->url($restaurant->logo) : null;
+        $restaurant->logo_url = $restaurant->logo ? MediaDisk::url($restaurant->logo) : null;
 
         return response()->json($restaurant->load(['resort:id,name', 'branch:id,name']));
     }
@@ -130,13 +135,13 @@ class RestaurantController extends Controller
 
         if ($request->hasFile('logo')) {
             if ($restaurant->logo) {
-                Storage::disk('public')->delete($restaurant->logo);
+                MediaDisk::delete($restaurant->logo);
             }
-            $data['logo'] = $request->file('logo')->store('restaurants/logos', 'public');
+            $data['logo'] = $request->file('logo')->store('restaurants/logos', MediaDisk::DISK);
         }
 
         $restaurant->update($data);
-        $restaurant->logo_url = $restaurant->logo ? Storage::disk('public')->url($restaurant->logo) : null;
+        $restaurant->logo_url = $restaurant->logo ? MediaDisk::url($restaurant->logo) : null;
 
         return response()->json(['message' => 'Restaurant updated successfully', 'restaurant' => $restaurant]);
     }
@@ -146,7 +151,7 @@ class RestaurantController extends Controller
         $this->assertRestaurantAccessible($request, $restaurant);
 
         if ($restaurant->logo) {
-            Storage::disk('public')->delete($restaurant->logo);
+            MediaDisk::delete($restaurant->logo);
         }
         $restaurant->delete();
 

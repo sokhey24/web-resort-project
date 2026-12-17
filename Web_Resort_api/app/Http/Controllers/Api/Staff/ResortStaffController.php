@@ -7,8 +7,8 @@ use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Support\MediaDisk;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Storage;
 
 class ResortStaffController extends Controller
 {
@@ -16,7 +16,7 @@ class ResortStaffController extends Controller
     {
         $data = $user->toArray();
         $data['profile_image_url'] = $user->profile_image
-            ? Storage::disk('public')->url($user->profile_image)
+            ? MediaDisk::url($user->profile_image)
             : null;
         return $data;
     }
@@ -95,7 +95,7 @@ class ResortStaffController extends Controller
     public function destroy(User $user): JsonResponse
     {
         if ($user->profile_image) {
-            Storage::disk('public')->delete($user->profile_image);
+            MediaDisk::delete($user->profile_image);
         }
         $user->delete();
         return response()->json(null, 204);

@@ -10,15 +10,41 @@ import {
   Spin,
   Table,
   Typography,
+  Upload,
   message,
 } from "antd";
-import { MdAdd, MdOpenInNew, MdSave } from "react-icons/md";
+import { MdAdd, MdDelete, MdEdit, MdOpenInNew, MdSave, MdUpload } from "react-icons/md";
+import axios from "axios";
+import { tableActionClass } from "../Room/roomHelpers.js";
 import { request } from "../../util/request";
+import config from "../../util/config";
+import { getToken as getAdminToken } from "../../util/auth";
 import { useDarkMode } from "../../util/DarkModeContext";
+import { resolveGuestSiteUrl } from "../../util/resolveGuestSiteUrl";
 
 const API = "admin/website-content";
 const CMS_SECTION = "activities";
 const CMS_KEY = "items";
+const MAX_ACTIVITY_IMAGE_BYTES = 5 * 1024 * 1024;
+const ACTIVITY_IMAGE_ACCEPT = ".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp";
+const ALLOWED_ACTIVITY_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+async function uploadActivityImage(assetKey, file) {
+  const fd = new FormData();
+  fd.append("section", CMS_SECTION);
+  fd.append("key", assetKey);
+  fd.append("image", file);
+  await axios.post(config.base_url + API, fd, {
+    headers: {
+      "Content-Type": "multipart/form-data",
+      ...(getAdminToken() ? { Authorization: `Bearer ${getAdminToken()}` } : {}),
+    },
+    timeout: 0,
+  });
+  const res = await request(API, "get");
+  const row = res?.data?.[CMS_SECTION]?.[assetKey];
+  return row?.image_url || "";
+}
 
 const ACTIVITY_CATEGORIES = [
   "Ocean & Water",
@@ -92,6 +118,8 @@ function normalizeActivity(item, index, allItems, isNew) {
     : "Ocean & Water";
   const title = String(item.title || "").trim();
   const id = makeUniqueId(title, others, isNew ? "" : item.id);
+  const priceRaw = Number(item.pricePerPerson ?? item.price);
+  const price = Number.isFinite(priceRaw) && priceRaw >= 0 ? priceRaw : 0;
 
   return {
     id,
@@ -101,7 +129,8 @@ function normalizeActivity(item, index, allItems, isNew) {
     category_km: String(item.category_km || CATEGORY_KM[category] || "").trim(),
     duration: String(item.duration || "").trim(),
     duration_km: String(item.duration_km || "").trim(),
-    pricePerPerson: Number(item.pricePerPerson) >= 0 ? Number(item.pricePerPerson) : 0,
+    price,
+    pricePerPerson: price,
     description: String(item.description || "").trim(),
     description_km: String(item.description_km || "").trim(),
     image: String(item.image || "").trim(),
@@ -115,9 +144,12 @@ export default function Manage_SolaraActivities() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [items, setItems] = useState([]);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editIndex, setEditIndex] = useState(null);
+  const [imageUploading, setImageUploading] = useState(false);
   const [form] = Form.useForm();
+  const imageUrl = Form.useWatch("image", form);
 
   const card = dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]";
   const text = dark ? "text-gray-100" : "text-[#102A43]";
@@ -129,6 +161,7 @@ export default function Manage_SolaraActivities() {
       const res = await request(API, "get");
       const grouped = res?.data ?? {};
       setItems(parseActivitiesItems(grouped));
+      setLastUpdatedAt(grouped?.[CMS_SECTION]?.[CMS_KEY]?.updated_at ?? null);
     } catch {
       message.error("Failed to load Solara activities.");
       setItems([]);
@@ -147,20 +180,36 @@ export default function Manage_SolaraActivities() {
     );
     setSaving(true);
     try {
-      const res = await request(API, "post", {
+      const payload = {
         section: CMS_SECTION,
         key: CMS_KEY,
         value: JSON.stringify(normalized),
-      });
-      if (res?.errors) {
-        message.error("Could not save activities.");
+      };
+      if (lastUpdatedAt) {
+        payload.last_updated_at = lastUpdatedAt;
+      }
+      const res = await request(API, "post", payload);
+      if (res?.status === 409) {
+        message.error("Data conflict: Another admin updated the content. Please reload.");
         return false;
+      }
+      if (res?.errors) {
+        message.error("Failed to save activities.");
+        return false;
+      }
+      const savedStamp = res?.data?.updated_at;
+      if (savedStamp) {
+        setLastUpdatedAt(savedStamp);
       }
       setItems(normalized);
       message.success("Activities saved. They will appear on the Solara guest site.");
       return true;
-    } catch {
-      message.error("Could not save activities.");
+    } catch (err) {
+      if (err?.response?.status === 409) {
+        message.error("Data conflict: Another admin updated the content. Please reload.");
+        return false;
+      }
+      message.error("Failed to save activities.");
       return false;
     } finally {
       setSaving(false);
@@ -221,56 +270,126 @@ export default function Manage_SolaraActivities() {
     });
   };
 
+  const validateActivityImageFile = (file) => {
+    if (!file) return false;
+    const type = String(file.type || "").toLowerCase();
+    if (!ALLOWED_ACTIVITY_IMAGE_TYPES.has(type)) {
+      message.error("Only JPG, PNG, or WebP images are allowed.");
+      return false;
+    }
+    if (file.size > MAX_ACTIVITY_IMAGE_BYTES) {
+      message.error("Image must be 5MB or smaller.");
+      return false;
+    }
+    return true;
+  };
+
+  const handleActivityImageUpload = async (file) => {
+    if (!validateActivityImageFile(file)) return Upload.LIST_IGNORE;
+    const values = form.getFieldsValue();
+    const title = values.title || "activity";
+    const tempId = values.id?.trim() || slugify(title) || `new-${Date.now()}`;
+    const assetKey = `asset_${tempId}`;
+    setImageUploading(true);
+    try {
+      const url = await uploadActivityImage(assetKey, file);
+      if (!url) {
+        message.error("Upload succeeded but no public URL was returned.");
+        return Upload.LIST_IGNORE;
+      }
+      form.setFieldsValue({ image: url });
+      form.validateFields(["image"]).catch(() => {});
+      message.success("Activity image uploaded.");
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message ??
+        err?.response?.data?.errors?.image?.[0] ??
+        "Image upload failed.";
+      message.error(msg);
+    } finally {
+      setImageUploading(false);
+    }
+    return false;
+  };
+
+  const clearActivityImage = () => {
+    form.setFieldsValue({ image: "" });
+    form.validateFields(["image"]).catch(() => {});
+  };
+
+  // antd passes a page-relative `index` to render(); resolve the real position in `items` by id
+  // so Edit/Delete hit the right activity on page 2+.
   const columns = useMemo(
     () => [
       {
         title: "Image",
         dataIndex: "image",
-        width: 72,
+        width: 95,
+        align: "center",
         render: (url) =>
           url ? (
             <img
               src={url}
               alt=""
-              className="w-12 h-12 rounded-lg object-cover border border-gray-200"
+              className={`w-12 h-12 rounded-lg object-cover border shadow-sm mx-auto ${
+                dark ? "border-gray-700" : "border-gray-200"
+              }`}
             />
           ) : (
             <span className={muted}>—</span>
           ),
       },
-      { title: "Title (EN)", dataIndex: "title", ellipsis: true },
-      { title: "Category", dataIndex: "category", width: 140 },
+      {
+        title: "Title (EN)",
+        dataIndex: "title",
+        ellipsis: true,
+        // antd has no `minWidth` column prop; apply it to header + cells directly.
+        onHeaderCell: () => ({ style: { minWidth: 220 } }),
+        onCell: () => ({ style: { minWidth: 220 } }),
+      },
+      { title: "Category", dataIndex: "category", width: 160 },
       {
         title: "Price / person",
         dataIndex: "pricePerPerson",
-        width: 110,
+        width: 130,
         render: (v) => `$${Number(v || 0).toFixed(0)}`,
       },
-      { title: "Duration", dataIndex: "duration", width: 100, ellipsis: true },
+      { title: "Duration", dataIndex: "duration", width: 140 },
       {
         title: "Actions",
         key: "actions",
         width: 160,
-        render: (_, record, index) => (
-          <Space size="small">
-            <Button type="link" size="small" onClick={() => openEdit(record, index)}>
-              Edit
-            </Button>
-            <Button type="link" size="small" danger onClick={() => handleDelete(index)}>
-              Delete
-            </Button>
-          </Space>
-        ),
+        align: "center",
+        render: (_, record) => {
+          const index = items.findIndex((row) => row.id === record.id);
+          return (
+            <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+              <Button
+                type="text"
+                className={tableActionClass(dark, "edit")}
+                onClick={() => openEdit(record, index)}
+              >
+                <MdEdit size={14} /> Edit
+              </Button>
+              <Button
+                type="text"
+                className={tableActionClass(dark, "danger")}
+                onClick={() => handleDelete(index)}
+              >
+                <MdDelete size={14} /> Delete
+              </Button>
+            </div>
+          );
+        },
       },
     ],
-    [muted]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [muted, dark, items]
   );
-
-  const guestPreviewUrl =
-    import.meta.env.VITE_SOLARA_URL?.replace(/\/$/, "") || "http://localhost:5173";
+  const guestPreviewUrl = `${resolveGuestSiteUrl()}/activities`;
 
   return (
-    <div className="p-4 md:p-6 max-w-6xl mx-auto">
+    <div className="w-full p-4 md:p-6 space-y-4">
       <div className={`rounded-xl border p-5 md:p-6 ${card}`}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between mb-6">
           <div>
@@ -307,7 +426,9 @@ export default function Manage_SolaraActivities() {
             rowKey="id"
             dataSource={items}
             columns={columns}
-            pagination={{ pageSize: 8 }}
+            pagination={{ pageSize: 10 }}
+            scroll={{ x: 920 }}
+            className="[&_.ant-table-thead_th]:!font-semibold [&_.ant-table-thead_th]:!whitespace-nowrap"
             locale={{
               emptyText: "No activities yet. Add one to show on the Solara activities page.",
             }}
@@ -336,7 +457,7 @@ export default function Manage_SolaraActivities() {
         okText="Save"
         confirmLoading={saving}
         width={720}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" className="mt-2">
           <Form.Item name="id" label="Activity ID" tooltip="Auto-generated from title if empty">
@@ -396,23 +517,95 @@ export default function Manage_SolaraActivities() {
           </Form.Item>
 
           <Form.Item
-            name="image"
-            label="Image URL"
-            rules={[{ required: true, message: "Image URL is required" }]}
+            label="Activity image"
+            required
+            tooltip="Upload a cover image for this experience (max 5MB). Stored in CMS and linked in the activities JSON."
           >
-            <Input placeholder="https://..." />
+            <div className="space-y-3">
+              {imageUrl ? (
+                <div
+                  className={`relative rounded-xl overflow-hidden border ${
+                    dark ? "border-gray-600 bg-gray-900/40" : "border-[#D9E2EC] bg-slate-50"
+                  }`}
+                >
+                  <img
+                    src={imageUrl}
+                    alt=""
+                    className="w-full max-h-48 object-cover"
+                  />
+                </div>
+              ) : (
+                <Upload.Dragger
+                  name="activityImage"
+                  showUploadList={false}
+                  accept={ACTIVITY_IMAGE_ACCEPT}
+                  multiple={false}
+                  disabled={imageUploading}
+                  beforeUpload={handleActivityImageUpload}
+                  className={
+                    dark
+                      ? "[&_.ant-upload]:!bg-gray-900/50 [&_.ant-upload]:!border-gray-600"
+                      : ""
+                  }
+                >
+                  <p className="ant-upload-drag-icon flex justify-center text-[#C9A227]">
+                    <MdUpload size={28} />
+                  </p>
+                  <p className={`ant-upload-text text-sm ${text}`}>
+                    Click or drag an image here
+                  </p>
+                  <p className={`ant-upload-hint text-xs ${muted}`}>
+                    JPG, PNG, or WebP · max 5MB
+                  </p>
+                </Upload.Dragger>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {imageUrl ? (
+                  <>
+                    <Upload
+                      showUploadList={false}
+                      accept={ACTIVITY_IMAGE_ACCEPT}
+                      beforeUpload={handleActivityImageUpload}
+                      disabled={imageUploading}
+                    >
+                      <Button icon={<MdUpload />} loading={imageUploading} size="small">
+                        Replace image
+                      </Button>
+                    </Upload>
+                    <Button
+                      size="small"
+                      danger
+                      icon={<MdDelete />}
+                      onClick={clearActivityImage}
+                      disabled={imageUploading}
+                    >
+                      Remove
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+              <Form.Item
+                name="image"
+                noStyle
+                rules={[{ required: true, message: "Upload an activity image" }]}
+              >
+                <Input type="hidden" className="!hidden" tabIndex={-1} aria-hidden />
+              </Form.Item>
+            </div>
           </Form.Item>
 
-          <Form.Item
-            name="description"
-            label="Description (English)"
-            rules={[{ required: true }]}
-          >
-            <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item name="description_km" label="Description (Khmer)">
-            <Input.TextArea rows={3} />
-          </Form.Item>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
+            <Form.Item
+              name="description"
+              label="Description (English)"
+              rules={[{ required: true }]}
+            >
+              <Input.TextArea rows={3} />
+            </Form.Item>
+            <Form.Item name="description_km" label="Description (Khmer)">
+              <Input.TextArea rows={3} />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
     </div>

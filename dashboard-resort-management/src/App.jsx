@@ -11,7 +11,6 @@ import useRole           from "./util/useRole";
 
 import {
   LoginPage,
-  RegisterPage,
   ProfileSetting,
   ForgotPassword,
   VerifyOtp,
@@ -29,6 +28,7 @@ import {
   CheckinToday,
   CheckoutToday,
   PendingBooking,
+  RoomCalendar,
   CustomerManagement,
   ResortDashboard,
   ResortInfo,
@@ -43,19 +43,22 @@ import {
   FoodOrder,
   Billing,
   Employees,
-  UserManagement,
   Role,
   Permission,
+  AuditLogPage,
+  NotFound,
   UserPermissionPanel,
-  ResortStaff,
+  UserGuests,
   RestaurantStaff,
+  DishReviews,
   GeneralSettings,
+  LegalPolicySettings,
   Notification,
+  NotificationPage,
   Manage_Resort,
   Manage_restaurand,
-  Manage_WebContent,
   Manage_SolaraActivities,
-  ProductsAdd,
+  CouponManagement,
   Reports,
   AccessDenied,
 } from "./routes/lazyPages";
@@ -72,7 +75,7 @@ export default function App() {
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/login"           element={<GuestRoute><LoginPage /></GuestRoute>} />
-            <Route path="/register"         element={<GuestRoute><RegisterPage /></GuestRoute>} />
+            <Route path="/register"         element={<Navigate to="/login" replace />} />
             <Route path="/forgot-password"  element={<GuestRoute><ForgotPassword /></GuestRoute>} />
             <Route path="/verify-otp"       element={<GuestRoute><VerifyOtp /></GuestRoute>} />
             <Route path="/reset-password"   element={<GuestRoute><ResetPassword /></GuestRoute>} />
@@ -103,27 +106,31 @@ export default function App() {
                   <Manage_Resort />
                 </PermissionRoute>
               }/>
-              <Route path="settings/brand-profile" element={
-                <PermissionRoute requires="admin.resorts.view">
-                  <Manage_Resort />
-                </PermissionRoute>
-              }/>
+              <Route
+                path="settings/brand-profile"
+                element={<Navigate to="/manager/resort?tab=brand" replace />}
+              />
 
               <Route path="manager/restaurant" element={
-              <PermissionRoute requires="admin.resorts.view">
-                <Manage_restaurand />
-              </PermissionRoute>
-              }/>
-
-              <Route path="manager/website" element={
-                <PermissionRoute requires="admin.resorts.view">
-                  <Manage_WebContent />
+                <PermissionRoute requires={["admin.restaurant.view", "admin.restaurand.view", "admin.resorts.view"]}>
+                  <Manage_restaurand />
                 </PermissionRoute>
-              }/>
+              } />
+
+              <Route
+                path="manager/website"
+                element={<Navigate to="/manager/resort?tab=website" replace />}
+              />
 
               <Route path="manager/solara-activities" element={
                 <PermissionRoute requires="admin.resorts.view">
                   <Manage_SolaraActivities />
+                </PermissionRoute>
+              }/>
+
+              <Route path="manager/coupons" element={
+                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view"]}>
+                  <CouponManagement />
                 </PermissionRoute>
               }/>
 
@@ -138,11 +145,10 @@ export default function App() {
                   <Employees />
                 </PermissionRoute>
               } />
-              <Route path="user_management/users_management" element={
-                <PermissionRoute requires="admin.users.view">
-                  <UserManagement />
-                </PermissionRoute>
-              } />
+              <Route
+                path="user_management/users_management"
+                element={<Navigate to="/user_management/employees" replace />}
+              />
               <Route path="user_management/users/:id/permissions" element={
                 <PermissionRoute requires="admin.permissions.view">
                   <UserPermissionPanel />
@@ -158,6 +164,11 @@ export default function App() {
                   <Permission />
                 </PermissionRoute>
               } />
+              <Route path="user_management/audit-logs" element={
+                <PermissionRoute requires={["admin.activity_logs.view", "admin.activity_logs"]}>
+                  <AuditLogPage />
+                </PermissionRoute>
+              } />
 
               {/* Resort — resort.dashboard.view required */}
               <Route path="resort/dashboard" element={
@@ -166,15 +177,11 @@ export default function App() {
                 </PermissionRoute>
               } />
               <Route path="resort/guests" element={
-                <PermissionRoute requires="resort.guests.view">
-                  <ResortStaff />
+                <PermissionRoute requires={["resort.guests.view", "resort.guests.activity_log.view"]}>
+                  <UserGuests />
                 </PermissionRoute>
               } />
-              <Route path="resort/staff" element={
-                <PermissionRoute requires="resort.guests.view">
-                  <ResortStaff />
-                </PermissionRoute>
-              } />
+              <Route path="resort/staff" element={<Navigate to="/resort/guests" replace />} />
               <Route path="resort/inform" element={
                 <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view"]}>
                   <ResortInfo />
@@ -201,32 +208,32 @@ export default function App() {
                 </PermissionRoute>
               } />
 
-              {/* Rooms — menu: /room/list = Rooms, /room/room = Room Types */}
+              {/* Rooms — canonical list: /room/list; room types: /room/types */}
               <Route path="room" element={<Navigate to="/room/list" replace />} />
-              <Route path="room/type" element={<Navigate to="/room/list" replace />} />
+              <Route path="room/type" element={<Navigate to="/room/types" replace />} />
               <Route path="room/list" element={
-                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view", "resort.rooms.view"]}>
+                <PermissionRoute requires={["admin.resorts.view", "resort.rooms.view"]}>
                   <Room />
                 </PermissionRoute>
               } />
-              <Route path="room/room" element={
-                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view"]}>
+              <Route path="room/types" element={
+                <PermissionRoute requires={["admin.resorts.view", "resort.rooms.view", "resort.dashboard.view"]}>
                   <RoomTypes />
                 </PermissionRoute>
               } />
-             
+              <Route path="room/room" element={<Navigate to="/room/types" replace />} />
               <Route path="room/status" element={
-                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view"]}>
+                <PermissionRoute requires={["admin.resorts.view", "resort.rooms.view", "resort.dashboard.view"]}>
                   <RoomStatus />
                 </PermissionRoute>
               } />
               <Route path="room/occupancy" element={
-                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view"]}>
+                <PermissionRoute requires={["admin.resorts.view", "resort.rooms.view", "resort.dashboard.view"]}>
                   <OccupancyRate />
                 </PermissionRoute>
               } />
               <Route path="room/reviews" element={
-                <PermissionRoute requires={["admin.resorts.view", "resort.dashboard.view", "resort.rooms.view"]}>
+                <PermissionRoute requires={["admin.resorts.view", "resort.rooms.view"]}>
                   <CustomerReviewRoom />
                 </PermissionRoute>
               } />
@@ -247,9 +254,15 @@ export default function App() {
                   <CheckoutToday />
                 </PermissionRoute>
               } />
+              <Route path="resort/checkout-today" element={<Navigate to="/booking/checkout" replace />} />
               <Route path="booking/pending" element={
                 <PermissionRoute requires={["admin.resorts.view", "resort.bookings.view", "resort.dashboard.view"]}>
                   <PendingBooking />
+                </PermissionRoute>
+              } />
+              <Route path="resort/room-calendar" element={
+                <PermissionRoute requires={["resort.bookings.view", "admin.resorts.view", "resort.dashboard.view"]}>
+                  <RoomCalendar />
                 </PermissionRoute>
               } />
               <Route path="resort/payments" element={
@@ -275,27 +288,27 @@ export default function App() {
                 </PermissionRoute>
               } />
               <Route path="restaurant/menu" element={
-                <PermissionRoute requires={["admin.resorts.view", "restaurant.dashboard.view"]}>
+                <PermissionRoute requires="restaurant.dashboard.view">
                   <Menu />
                 </PermissionRoute>
               } />
               <Route path="restaurant/category" element={
-                <PermissionRoute requires={["admin.resorts.view", "restaurant.dashboard.view"]}>
+                <PermissionRoute requires="restaurant.dashboard.view">
                   <FoodCategory />
                 </PermissionRoute>
               } />
               <Route path="restaurant/table" element={
-                <PermissionRoute requires={["admin.resorts.view", "restaurant.dashboard.view"]}>
+                <PermissionRoute requires="restaurant.dashboard.view">
                   <TableReservation />
                 </PermissionRoute>
               } />
               <Route path="restaurant/order" element={
-                <PermissionRoute requires={["admin.resorts.view", "restaurant.dashboard.view"]}>
+                <PermissionRoute requires="restaurant.dashboard.view">
                   <FoodOrder />
                 </PermissionRoute>
               } />
               <Route path="restaurant/billing" element={
-                <PermissionRoute requires={["admin.resorts.view", "restaurant.dashboard.view"]}>
+                <PermissionRoute requires="restaurant.dashboard.view">
                   <Billing />
                 </PermissionRoute>
               } />
@@ -304,20 +317,41 @@ export default function App() {
                   <PaymentRestuarand />
                 </PermissionRoute>
               } />
-
-              {/* Products */}
-              <Route path="products/add" element={
-                <PermissionRoute requires={["admin.dashboard.view", "admin.resorts.view"]}>
-                  <ProductsAdd />
-                </PermissionRoute>
-              } />
+              <Route
+                path="restaurant/reviews"
+                element={
+                  <PermissionRoute
+                    requires={["restaurant.dashboard.view", "admin.restaurant.view", "admin.resorts.view"]}
+                  >
+                    <DishReviews />
+                  </PermissionRoute>
+                }
+              />
 
               {/* Settings — any authenticated user */}
-              <Route path="settings/general_settings" element={<GeneralSettings />} />
-              <Route path="settings/notification"     element={<Notification />} />
+              <Route path="notifications" element={<NotificationPage />} />
+              <Route
+                path="settings/general_settings"
+                element={
+                  <PermissionRoute requires={["admin.settings.manage", "settings.update"]}>
+                    <GeneralSettings />
+                  </PermissionRoute>
+                }
+              />
+              <Route
+                path="settings/legal-policies"
+                element={
+                  <PermissionRoute
+                    requires={['admin.settings.view', 'settings.update', 'admin.settings.manage']}
+                  >
+                    <LegalPolicySettings />
+                  </PermissionRoute>
+                }
+              />
+              <Route path="settings/notification" element={<Notification />} />
             </Route>
 
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
       </RouteErrorBoundary>

@@ -6,6 +6,9 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { request } from "../../util/request";
 import { asList } from "../../util/asList";
 import useCatalogData from "../../hooks/useCatalogData";
+import { useBranchStore } from "../../store/useBranchStore";
+import { withBranchScope } from "../../util/withBranchScope";
+import usePermission from "../../util/usePermission";
 
 const PAGE_SIZE = 8;
 
@@ -25,7 +28,7 @@ function mapCategory(row) {
     resort_id: row.resort_id ?? "",
     branch_id: row.branch_id ?? "",
     status: row.status ?? "active",
-    items: Number(row.menu_items_count ?? row.items ?? 0),
+    items: Number(row.menu_items_count ?? row.items_count ?? row.items ?? 0),
   };
 }
 
@@ -39,8 +42,29 @@ function BadgeWithDot({ status, dark }) {
   );
 }
 
-function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) {
+function resolveScopedDefaults(scopedBranchId, branches, resorts) {
+  if (!scopedBranchId) {
+    return { resort_id: String(resorts[0]?.id || ""), branch_id: "" };
+  }
+  const branch = branches.find((b) => String(b.id) === String(scopedBranchId));
+  return {
+    resort_id: String(branch?.resort_id ?? resorts[0]?.id ?? ""),
+    branch_id: String(scopedBranchId),
+  };
+}
+
+function CategoryModal({
+  category,
+  resorts,
+  branches,
+  scopedBranchId,
+  branchPickerLocked,
+  onClose,
+  onSaved,
+  dark,
+}) {
   const isEdit = !!category;
+  const scopedDefaults = resolveScopedDefaults(scopedBranchId, branches, resorts);
   const [form, setForm] = useState(
     isEdit
       ? {
@@ -52,8 +76,8 @@ function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) 
       : {
           name: "",
           status: "Active",
-          resort_id: String(resorts[0]?.id || ""),
-          branch_id: "",
+          resort_id: scopedDefaults.resort_id,
+          branch_id: scopedDefaults.branch_id,
         }
   );
   const [errs, setErrs] = useState({});
@@ -74,7 +98,7 @@ function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) 
     const value = ev.target.value;
     setForm((f) => {
       const next = { ...f, [key]: value };
-      if (key === "resort_id") next.branch_id = "";
+      if (key === "resort_id" && !branchPickerLocked) next.branch_id = "";
       return next;
     });
     setErrs((p) => ({ ...p, [key]: undefined, _: undefined }));
@@ -126,7 +150,12 @@ function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) 
           </div>
           <div>
             <label className={labelCls}>Resort <span className="text-red-500">*</span></label>
-            <select value={form.resort_id} onChange={set("resort_id")} className={inputCls("resort_id")}>
+            <select
+              value={form.resort_id}
+              onChange={set("resort_id")}
+              disabled={branchPickerLocked}
+              className={`${inputCls("resort_id")} disabled:opacity-70 disabled:cursor-not-allowed`}
+            >
               <option value="">Select resort</option>
               {resorts.map((r) => (
                 <option key={r.id} value={r.id}>{r.name}</option>
@@ -136,7 +165,12 @@ function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) 
           </div>
           <div>
             <label className={labelCls}>Branch <span className="text-red-500">*</span></label>
-            <select value={form.branch_id} onChange={set("branch_id")} className={inputCls("branch_id")}>
+            <select
+              value={form.branch_id}
+              onChange={set("branch_id")}
+              disabled={branchPickerLocked}
+              className={`${inputCls("branch_id")} disabled:opacity-70 disabled:cursor-not-allowed`}
+            >
               <option value="">Select branch</option>
               {resortBranches.map((b) => (
                 <option key={b.id} value={b.id}>{b.name}</option>
@@ -165,7 +199,12 @@ function CategoryModal({ category, resorts, branches, onClose, onSaved, dark }) 
 
 export default function FoodCategory() {
   const dark = useDarkMode();
+  const { isAdmin } = usePermission();
   const { resorts, branches } = useCatalogData({ autoFetch: true });
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
+  const storeBranches = useBranchStore((s) => s.branches);
+  const branchScopeLocked = useBranchStore((s) => s.branchScopeLocked);
+  const branchPickerLocked = Boolean(selectedBranchId);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState([]);
@@ -175,10 +214,10 @@ export default function FoodCategory() {
   const [editing, setEditing] = useState(null);
   const [confirm, setConfirm] = useState(null);
 
-  const load = () => {
+  const loadCategories = () => {
     setLoading(true);
     setLoadError(null);
-    request("admin/food-categories", "get")
+    request(withBranchScope("admin/food-categories", selectedBranchId), "get")
       .then((res) => {
         if (res?.errors) {
           setData([]);
@@ -197,8 +236,9 @@ export default function FoodCategory() {
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    setPage(1);
+    loadCategories();
+  }, [selectedBranchId]);
 
   const handleDelete = async () => {
     if (!confirm) return;
@@ -212,7 +252,7 @@ export default function FoodCategory() {
       message.error(res.errors.message ?? "Failed to delete category.");
     } else {
       message.success("Category deleted.");
-      load();
+      loadCategories();
     }
     setConfirm(null);
   };
@@ -246,7 +286,17 @@ export default function FoodCategory() {
   return (
     <div className={`min-h-full rounded-xl p-4 transition-colors duration-200 ${dark ? "bg-gray-900" : "bg-[#F5F8FC]"}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
       <div className="flex justify-between items-center mb-5">
-        <h2 className={`text-[26px] font-bold ${titleCls}`}>Categories Menu</h2>
+        <div>
+          <h2 className={`text-[26px] font-bold ${titleCls}`}>Categories Menu</h2>
+          {isAdmin && !branchScopeLocked && selectedBranchId && (
+            <p className={`text-xs mt-1 ${subText}`}>
+              Scoped to{" "}
+              {storeBranches.find((b) => String(b.id) === String(selectedBranchId))?.name
+                || branches.find((b) => String(b.id) === String(selectedBranchId))?.name
+                || "branch"}
+            </p>
+          )}
+        </div>
         <Button onClick={() => { setEditing(null); setModal(true); }} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[8px] bg-[#FF6B00] text-white hover:bg-[#e05e00]">
           <MdAdd size={14} /> Add Category
         </Button>
@@ -255,7 +305,7 @@ export default function FoodCategory() {
       {loadError && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between">
           <span>{loadError}</span>
-          <Button onClick={load} className="text-red-700 font-medium">Retry</Button>
+          <Button onClick={loadCategories} className="text-red-700 font-medium">Retry</Button>
         </div>
       )}
 
@@ -328,8 +378,10 @@ export default function FoodCategory() {
           category={editing}
           resorts={resorts}
           branches={branches}
+          scopedBranchId={selectedBranchId}
+          branchPickerLocked={branchPickerLocked}
           onClose={() => { setModal(false); setEditing(null); }}
-          onSaved={load}
+          onSaved={loadCategories}
           dark={dark}
         />
       )}

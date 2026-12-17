@@ -31,8 +31,14 @@ class PricingServiceTest extends TestCase
         ]);
     }
 
-    protected function makeRoom(float $price, ?float $roomPct, float $typePct = 0, string $number = 'A-101'): Room
-    {
+    protected function makeRoom(
+        float $price,
+        ?float $roomPct,
+        float $typePct = 0,
+        string $number = 'A-101',
+        ?float $taxRate = null,
+        ?float $serviceRate = null,
+    ): Room {
         $type = RoomType::create([
             'resort_id' => $this->resort->id,
             'name' => 'Type '.$number,
@@ -47,6 +53,8 @@ class PricingServiceTest extends TestCase
             'room_number' => $number,
             'price_per_night' => $price,
             'discount_percent' => $roomPct,
+            'tax_rate' => $taxRate,
+            'service_charge_rate' => $serviceRate,
             'status' => 'available',
         ]);
     }
@@ -77,6 +85,35 @@ class PricingServiceTest extends TestCase
 
         $this->assertSame(20.0, $line['discount_amount']);
         $this->assertSame(180.0, $line['net_subtotal']);
+    }
+
+    public function test_room_line_inherits_room_type_base_price_when_room_price_is_null(): void
+    {
+        $type = RoomType::create([
+            'resort_id' => $this->resort->id,
+            'name' => 'Ocean Suite',
+            'base_price' => 250,
+            'discount_percent' => 10,
+            'max_occupancy' => 4,
+        ]);
+
+        $room = Room::create([
+            'resort_id' => $this->resort->id,
+            'room_type_id' => $type->id,
+            'room_number' => '301',
+            'price_per_night' => null,
+            'discount_percent' => null,
+            'status' => 'available',
+        ]);
+
+        $room->load('roomType');
+        $this->assertSame(250.0, $room->effective_price_per_night);
+        $this->assertSame(225.0, $room->discounted_price_per_night);
+
+        $line = $this->pricing->roomLine($room, 1);
+        $this->assertSame(250.0, $line['gross_subtotal']);
+        $this->assertSame(25.0, $line['discount_amount']);
+        $this->assertSame(225.0, $line['discounted_price_per_night']);
     }
 
     public function test_decimal_percentage_rounds_to_the_cent(): void
@@ -195,5 +232,59 @@ class PricingServiceTest extends TestCase
         $this->assertSame(300.0, $totals['subtotal']);
         $this->assertSame(45.0, $totals['room_discount_total']);
         $this->assertSame(306.0, $totals['total']);
+    }
+
+    public function test_quote_exposes_integer_cent_breakdown_with_vat_and_service_charge(): void
+    {
+        $quote = $this->pricing->quoteStay(collect([$this->makeRoom(100, 15)]), 3);
+
+        $this->assertSame(30600, $quote['total_cents']);
+        $this->assertSame(30600, $quote['breakdown']['total']['cents']);
+        $this->assertSame('$306.00', $quote['breakdown']['total']['formatted']);
+        $this->assertSame(2550, $quote['breakdown']['vat']['cents']);
+        $this->assertSame('$25.50', $quote['breakdown']['vat']['formatted']);
+        $this->assertSame(2550, $quote['breakdown']['service_charge']['cents']);
+        $this->assertSame(0.10, $quote['breakdown']['vat_rate']);
+        $this->assertSame(1254600, $quote['total_khr']); // 306.00 x 4100
+    }
+
+    public function test_room_level_five_percent_tax_and_service(): void
+    {
+        $room = $this->makeRoom(100, 0, 0, 'OV-5', 0.05, 0.05);
+        $quote = $this->pricing->quoteStay(collect([$room]), 1);
+
+        $this->assertSame(5.0, $quote['tax']);
+        $this->assertSame(5.0, $quote['service_charge']);
+        $this->assertSame(110.0, $quote['total']);
+        $this->assertSame(0.05, $quote['rooms'][0]['tax_rate']);
+    }
+
+    public function test_mixed_room_charge_rates_aggregate_itemized(): void
+    {
+        $low = $this->makeRoom(100, 0, 0, 'LOW', 0.05, 0.05);
+        $std = $this->makeRoom(100, 0, 0, 'STD', 0.10, 0.10);
+        $quote = $this->pricing->quoteStay(collect([$low, $std]), 1);
+
+        $this->assertSame(15.0, $quote['tax']);
+        $this->assertSame(15.0, $quote['service_charge']);
+        $this->assertSame(230.0, $quote['total']);
+    }
+
+    public function test_breakdown_always_sums_to_the_total_without_rounding_drift(): void
+    {
+        Config::set('pricing.tax_rate', 0.07);
+        Config::set('pricing.service_charge_rate', 0.07);
+
+        foreach ([33.33, 99.99, 0.01, 123.45, 1999.95] as $price) {
+            $quote = $this->pricing->quoteStay(collect([$this->makeRoom($price, 12.5, 0, 'R'.str_replace('.', '', (string) $price))]), 3);
+            $b = $quote['breakdown'];
+
+            $this->assertSame(
+                $b['discounted_subtotal']['cents'] - $b['coupon_discount']['cents'] + $b['vat']['cents'] + $b['service_charge']['cents'],
+                $b['total']['cents'],
+                "Drift detected at price {$price}"
+            );
+            $this->assertSame($quote['total_cents'], (int) round($quote['total'] * 100));
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\ContactInquiry;
 use App\Models\User;
 use Laravel\Sanctum\Sanctum;
@@ -62,6 +63,25 @@ class ContactInquiryTest extends TestCase
         $inquiry = ContactInquiry::first();
         $this->assertNull($inquiry->user_id);
         $this->assertSame('pending', $inquiry->status);
+    }
+
+    public function test_guest_can_submit_optional_branch_id(): void
+    {
+        $branch = Branch::query()->first();
+        if (! $branch) {
+            $this->markTestSkipped('No branch seeded for branch_id contact inquiry test.');
+        }
+
+        $this->postJson('/api/customer/contact-inquiries', $this->validPayload([
+            'branch_id' => $branch->id,
+            'resort_name' => $branch->name,
+        ]))
+            ->assertCreated();
+
+        $this->assertDatabaseHas('contact_inquiries', [
+            'branch_id' => $branch->id,
+            'resort_name' => $branch->name,
+        ]);
     }
 
     public function test_validation_rejects_invalid_subject_and_empty_message(): void

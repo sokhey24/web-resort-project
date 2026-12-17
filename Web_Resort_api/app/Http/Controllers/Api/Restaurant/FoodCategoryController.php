@@ -11,7 +11,8 @@ use App\Services\BranchAccessService;
 use App\Services\ResortAccessService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use App\Support\CustomerRestaurantScope;
+use App\Support\MediaDisk;
 use Illuminate\Validation\ValidationException;
 
 class FoodCategoryController extends Controller
@@ -23,13 +24,15 @@ class FoodCategoryController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $query = FoodCategory::query()
-            ->with('branch:id,name')
-            ->withCount('menuItems');
+        $query = FoodCategory::query()->with('branch:id,name');
 
         if ($this->isCustomerCatalog($request)) {
-            $query->where('status', 'active');
+            [$branchId, $isStrict] = CustomerRestaurantScope::resolveBranchScope($request);
+
+            CustomerRestaurantScope::constrainActiveCategory($query, $branchId, $isStrict);
+            $query->withCount(CustomerRestaurantScope::activeMenuItemsCountRelation());
         } else {
+            $query->withCount('menuItems');
             $this->resortAccess->applyResortColumnScope(
                 $query,
                 $request->user(),
@@ -71,7 +74,7 @@ class FoodCategoryController extends Controller
         }
 
         if ($request->hasFile('image')) {
-            $validated['image'] = $request->file('image')->store('food-categories', 'public');
+            $validated['image'] = $request->file('image')->store('food-categories', MediaDisk::DISK);
         }
 
         $category = FoodCategory::create($validated);
@@ -96,7 +99,7 @@ class FoodCategoryController extends Controller
 
         if ($request->hasFile('image')) {
             $this->deleteStoredImage($foodCategory->image);
-            $validated['image'] = $request->file('image')->store('food-categories', 'public');
+            $validated['image'] = $request->file('image')->store('food-categories', MediaDisk::DISK);
         }
 
         $foodCategory->update($validated);
@@ -188,6 +191,6 @@ class FoodCategoryController extends Controller
             return;
         }
 
-        Storage::disk('public')->delete($path);
+        MediaDisk::delete($path);
     }
 }

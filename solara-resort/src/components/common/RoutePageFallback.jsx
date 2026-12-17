@@ -1,18 +1,16 @@
-/** Lightweight branded fallback while a route chunk loads. */
-export function RoutePageFallback() {
+import React from 'react';
+import { useApp } from '../../context/AppContext.jsx';
+import { UnifiedPageLoader } from './UnifiedPageLoader.jsx';
+
+/** Lazy-route fallback — same frame as critical page data gates. */
+export function RoutePageFallback({ message }) {
+  const { t } = useApp();
+
   return (
-    <div
-      className="flex min-h-[50vh] flex-col items-center justify-center gap-3 px-4"
-      role="status"
-      aria-live="polite"
-      aria-label="Loading page"
-    >
-      <div
-        className="h-10 w-10 animate-spin rounded-full border-2 border-gold border-t-transparent"
-        aria-hidden
-      />
-      <p className="text-sm font-serif text-text">Solara Resort</p>
-      <p className="text-xs text-muted">Loading…</p>
-    </div>
+    <UnifiedPageLoader
+      message={message ?? t('common.loadingRoute', 'Opening your next sanctuary view…')}
+    />
   );
 }
+
+export default RoutePageFallback;

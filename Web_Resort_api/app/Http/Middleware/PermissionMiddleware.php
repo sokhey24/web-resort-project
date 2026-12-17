@@ -2,8 +2,10 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
+use Laravel\Sanctum\TransientToken;
 
 class PermissionMiddleware
 {
@@ -11,19 +13,32 @@ class PermissionMiddleware
     {
         $user = $request->user();
 
-        if (!$user) {
+        if (! $user instanceof User) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        // Admin role bypasses all permission checks
-        if ($user->roles()->where('name', 'admin')->exists()) {
+        $token = $user->currentAccessToken();
+        if ($token && ! $token instanceof TransientToken && ! $user->accessTokenVersionIsCurrent($token)) {
+            if (method_exists($token, 'delete')) {
+                $token->delete();
+            }
+
+            return response()->json([
+                'message' => 'Security credentials have changed. Please log in again.',
+                'code' => 'token_version',
+            ], 401);
+        }
+
+        $snapshot = $user->cachedPermissionSnapshot();
+
+        if (! empty($snapshot['is_admin'])) {
             return $next($request);
         }
 
-        $effective = $user->permissions();
+        $effective = $snapshot['permissions'] ?? [];
 
         foreach ($permissions as $permission) {
-            if (in_array($permission, $effective)) {
+            if (in_array($permission, $effective, true)) {
                 return $next($request);
             }
         }

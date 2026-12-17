@@ -31,6 +31,7 @@ export function localize(item, lang = 'en') {
   if (item.stayType_km) mapped.stayType = item.stayType_km;
   if (item.country_km) mapped.country = item.country_km;
   if (item.resortName_km) mapped.resortName = item.resortName_km;
+  if (item.branchName_km) mapped.branchName = item.branchName_km;
   if (item.message_km) mapped.message = item.message_km;
   return mapped;
 }

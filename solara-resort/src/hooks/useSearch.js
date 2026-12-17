@@ -10,9 +10,11 @@ import {
   buildBranchesSearchPath,
   buildResortsSearchPath,
   parseSearchCriteria,
+  branchCatalogParamsFromCriteria,
+  branchSortToApiParams,
 } from '../util/searchParams.js';
-import { buildBranchFilterOptions, mapSortToApi, sortResortsClient } from '../util/mapCatalog.js';
-import { branchMatchesSanctuaryType } from '../util/sanctuaryTypes.js';
+import { buildBranchFilterOptions } from '../util/mapCatalog.js';
+import { normalizeSanctuaryTypeParam } from '../util/sanctuaryTypes.js';
 
 /**
  * Resolved criteria: URL wins; dates/guests fall back to booking draft on marketing pages.
@@ -27,6 +29,7 @@ export function useSearchCriteria() {
       // Location filters: URL only (draft must not keep a branch after "All Locations").
       branchId: fromUrl.branchId || '',
       destination: fromUrl.destination || '',
+      sanctuaryType: fromUrl.sanctuaryType || '',
       region: fromUrl.region || '',
       checkIn: fromUrl.checkIn || bookingDraft.checkIn || '',
       checkOut: fromUrl.checkOut || bookingDraft.checkOut || '',
@@ -116,6 +119,12 @@ export function useSearch() {
           : partial.destination !== undefined
             ? partial.destination
             : criteria.destination,
+        sanctuaryType:
+          partial.sanctuaryType !== undefined
+            ? partial.sanctuaryType
+            : clearingBranch
+              ? ''
+              : criteria.sanctuaryType,
         region:
           partial.region !== undefined
             ? partial.region
@@ -134,7 +143,11 @@ export function useSearch() {
       const mergedParams = applySearchCriteria(searchParams, nextCriteria);
       const path = buildBranchesSearchPath(nextCriteria, mergedParams);
 
-      if (window.location.pathname.startsWith('/resorts') || window.location.pathname.startsWith('/branches')) {
+      if (
+        window.location.pathname.startsWith('/facilities') ||
+        window.location.pathname.startsWith('/resorts') ||
+        window.location.pathname.startsWith('/branches')
+      ) {
         setSearchParams(mergedParams);
       } else {
         navigate(path);
@@ -170,52 +183,53 @@ export function useResortSearchResults({
 }) {
   const criteria = useSearchCriteria();
 
-  const useWideFetch =
-    Boolean(criteria.region) && !criteria.destination && !criteria.branchId;
+  const apiParams = useMemo(() => {
+    const sortParams = branchSortToApiParams(sort);
+    return branchCatalogParamsFromCriteria(
+      {
+        branchId: criteria.branchId,
+        destination: criteria.destination,
+        sanctuaryType: normalizeSanctuaryTypeParam(criteria.sanctuaryType),
+        maxPrice,
+        minRating,
+        sortBy: sortParams.sort_by,
+        sortOrder: sortParams.sort_order,
+      },
+      { page, per_page: perPage }
+    );
+  }, [
+    page,
+    perPage,
+    criteria.branchId,
+    criteria.destination,
+    criteria.sanctuaryType,
+    sort,
+    maxPrice,
+    minRating,
+  ]);
 
-  const apiParams = useMemo(
-    () => ({
-      page,
-      per_page: useWideFetch ? 50 : perPage,
-      ...(criteria.branchId ? { branch_id: criteria.branchId } : {}),
-      ...(criteria.destination
-        ? { city: criteria.destination, destination: criteria.destination }
-        : {}),
-      sort: mapSortToApi(sort),
-    }),
-    [page, criteria.branchId, criteria.destination, sort, useWideFetch, perPage]
-  );
-
-  const { branches, meta, loading, error, reload, isFetching } = useBranches(apiParams);
+  const { branches, meta, loading, error, reload, isFetching, hasData, isRefetching } =
+    useBranches(apiParams);
   const { total } = usePaginationMeta(meta);
 
-  const filteredResorts = useMemo(() => {
-    const list = branches.filter((r) => {
-      if (criteria.region && !branchMatchesSanctuaryType(r, criteria.region)) {
-        return false;
-      }
-      if (r.startingPrice > maxPrice) return false;
-      if (minRating > 0 && (r.rating ?? 0) < minRating) return false;
-      return true;
-    });
-    return sortResortsClient(list, sort);
-  }, [branches, criteria.region, maxPrice, minRating, sort]);
-
   const status = useMemo(() => {
-    if (loading) return 'loading';
     if (error) return 'error';
-    if (filteredResorts.length === 0) return 'empty';
+    if (loading && !hasData) return 'loading';
+    if (branches.length === 0 && !isFetching) return 'empty';
+    if (branches.length === 0 && isFetching) return 'loading';
     return 'results';
-  }, [loading, error, filteredResorts.length]);
+  }, [loading, hasData, error, branches.length, isFetching]);
 
   return {
     criteria,
-    resorts: filteredResorts,
+    resorts: branches,
     total,
     meta,
     status,
     loading,
     isFetching,
+    hasData,
+    isRefetching,
     error,
     reload,
   };

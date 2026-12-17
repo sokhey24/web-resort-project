@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /payment/
+Disallow: /account/
+Sitemap: https://solararesort.com/sitemap.xml

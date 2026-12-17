@@ -25,11 +25,21 @@ class BakongKhqrService
             throw ValidationException::withMessages(['amount' => ['Payment amount must be greater than zero.']]);
         }
 
-        $accountId = trim((string) config('services.bakong.account_id'));
-        $merchantName = $this->truncateUtf8(trim((string) config('services.bakong.merchant_name')), EMV::INVALID_LENGTH_MERCHANT_NAME);
-        $merchantCity = $this->truncateUtf8(trim((string) config('services.bakong.merchant_city')), EMV::INVALID_LENGTH_MERCHANT_CITY);
+        // Fallback defaults so a missing/blank .env value never crashes QR generation.
+        $accountId = trim((string) config('services.bakong.account_id')) ?: 'sokhey_van@bkrt';
 
         try {
+            // Referencing EMV constants triggers class autoloading, so keep it inside the try block:
+            // a broken/missing KHQR package must surface as a clean JSON error, not a raw 500.
+            $merchantName = $this->truncateUtf8(
+                trim((string) config('services.bakong.merchant_name')) ?: 'Solara Resort',
+                EMV::INVALID_LENGTH_MERCHANT_NAME
+            );
+            $merchantCity = $this->truncateUtf8(
+                trim((string) config('services.bakong.merchant_city')) ?: 'Phnom Penh',
+                EMV::INVALID_LENGTH_MERCHANT_CITY
+            );
+
             $response = BakongKHQR::generateIndividual(new IndividualInfo(
                 bakongAccountID: $accountId,
                 merchantName: $merchantName,
@@ -50,7 +60,12 @@ class BakongKhqrService
             throw ValidationException::withMessages(['payment' => ['The payment QR returned by Bakong was invalid.']]);
         }
 
-        $crc = BakongKHQR::verify($qr);
+        try {
+            $crc = BakongKHQR::verify($qr);
+        } catch (\Throwable $e) {
+            Log::error('KHQR CRC verification threw', ['error' => $e->getMessage()]);
+            throw ValidationException::withMessages(['payment' => ['The payment QR failed format checks. Check Bakong merchant settings.']]);
+        }
         if (! $crc->isValid) {
             Log::error('KHQR CRC validation failed', ['md5' => $md5]);
             throw ValidationException::withMessages(['payment' => ['The payment QR failed format checks. Check Bakong merchant settings.']]);
@@ -95,7 +110,7 @@ class BakongKhqrService
             return false;
         }
 
-        $paid = (int) floor(((float) $data['amount']) * 100);
+        $paid = (int) round(((float) $data['amount']) * 100);
         $expected = (int) round($expectedAmount * 100);
 
         return $paid === $expected;

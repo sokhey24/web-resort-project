@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { message, Button, Modal, Select } from "antd";
 import { MdSearch, MdRefresh } from "react-icons/md";
 import { request } from "../../util/request";
-import { useCatalogStore, withBranchScope } from "../../store/CatalogStore";
+import { useBranchStore } from "../../store/useBranchStore";
+import { withBranchScope } from "../../util/withBranchScope";
 import { useDarkMode } from "../../util/DarkModeContext";
 import usePermission from "../../util/usePermission";
-import { fmtDateTime } from "../../util/fmtDateTime";
+import { fmtDateTime, formatDateOnly } from "../../util/fmtDateTime";
 
 const PAGE_SIZE = 10;
+const SEARCH_DEBOUNCE_MS = 300;
 
 const TABS = [
   { key: "activity", label: "Activity bookings", path: "admin/activity-bookings" },
@@ -35,14 +37,14 @@ function summaryRow(tab, row) {
   if (tab === "activity") {
     return {
       title: row.activity_title,
-      subtitle: `${row.booking_date} · ${row.guest_count} guests`,
+      subtitle: `${formatDateOnly(row.booking_date)} · ${row.guest_count} guests`,
       guest: row.guest_name,
     };
   }
   if (tab === "service") {
     return {
       title: row.service_title,
-      subtitle: `${row.preferred_date} · ${row.resort_name}`,
+      subtitle: `${formatDateOnly(row.preferred_date)} · ${row.resort_name || "All Sanctuaries"}`,
       guest: row.guest_name,
     };
   }
@@ -53,17 +55,78 @@ function summaryRow(tab, row) {
   };
 }
 
+function DetailField({ label, value, multiline }) {
+  if (value == null || value === "") return null;
+  return (
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-wide text-[#829AB1] mb-0.5">{label}</p>
+      <p className={multiline ? "whitespace-pre-wrap text-[#102A43]" : "text-[#102A43]"}>{value}</p>
+    </div>
+  );
+}
+
+function InquiryDetailBody({ tab, detail }) {
+  const guestsLabel = detail.guest_count != null ? `${detail.guest_count} guest${Number(detail.guest_count) === 1 ? "" : "s"}` : null;
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div className="space-y-2 pb-3 border-b border-[#D9E2EC]">
+        <p className="text-xs font-bold uppercase tracking-wide text-[#829AB1]">Guest</p>
+        <DetailField label="Name" value={detail.guest_name} />
+        <DetailField label="Email" value={detail.guest_email} />
+        <DetailField label="Phone" value={detail.guest_phone || "—"} />
+      </div>
+
+      {tab === "activity" && (
+        <div className="space-y-2 pb-3 border-b border-[#D9E2EC]">
+          <p className="text-xs font-bold uppercase tracking-wide text-[#829AB1]">Activity booking</p>
+          <DetailField label="Activity" value={detail.activity_title} />
+          <DetailField label="Booking date" value={formatDateOnly(detail.booking_date)} />
+          <DetailField label="Guests" value={guestsLabel} />
+          <DetailField label="Total price" value={`USD ${Number(detail.total_price || 0).toFixed(2)}`} />
+        </div>
+      )}
+
+      {tab === "service" && (
+        <div className="space-y-2 pb-3 border-b border-[#D9E2EC]">
+          <p className="text-xs font-bold uppercase tracking-wide text-[#829AB1]">Service inquiry</p>
+          <DetailField label="Service" value={detail.service_title} />
+          <DetailField label="Preferred date" value={formatDateOnly(detail.preferred_date)} />
+          <DetailField label="Guests" value={guestsLabel} />
+          {detail.resort_name && <DetailField label="Sanctuary" value={detail.resort_name} />}
+        </div>
+      )}
+
+      {tab === "contact" && (
+        <div className="space-y-2 pb-3 border-b border-[#D9E2EC]">
+          <p className="text-xs font-bold uppercase tracking-wide text-[#829AB1]">Contact message</p>
+          <DetailField label="Subject" value={detail.subject} />
+          <DetailField label="Message" value={detail.message} multiline />
+          {detail.resort_name && <DetailField label="Sanctuary" value={detail.resort_name} />}
+        </div>
+      )}
+
+      {detail.special_requests ? (
+        <DetailField label="Special requests / notes" value={detail.special_requests} multiline />
+      ) : tab !== "contact" ? (
+        <p className="text-xs text-[#829AB1]">No special requests.</p>
+      ) : null}
+    </div>
+  );
+}
+
 export default function GuestInbox() {
   const dark = useDarkMode();
   const { canAny } = usePermission();
   const canUpdate = canAny("resort.guests.update", "admin.resorts.update", "resort.bookings.update");
-  const selectedBranchId = useCatalogStore((s) => s.selectedBranchId);
+  const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
 
   const [activeTab, setActiveTab] = useState("activity");
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState({ current_page: 1, last_page: 1, total: 0 });
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -73,6 +136,11 @@ export default function GuestInbox() {
 
   const tabConfig = useMemo(() => TABS.find((t) => t.key === activeTab) ?? TABS[0], [activeTab]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -80,7 +148,7 @@ export default function GuestInbox() {
       page: String(page),
       per_page: String(PAGE_SIZE),
     });
-    if (search.trim()) params.set("search", search.trim());
+    if (debouncedSearch) params.set("search", debouncedSearch);
     if (statusFilter) params.set("status", statusFilter);
 
     const base = `${tabConfig.path}?${params.toString()}`;
@@ -97,7 +165,7 @@ export default function GuestInbox() {
     setRows(Array.isArray(res?.data) ? res.data : []);
     setMeta(res?.meta ?? { current_page: 1, last_page: 1, total: 0 });
     setLoading(false);
-  }, [activeTab, page, search, statusFilter, selectedBranchId, tabConfig.path]);
+  }, [activeTab, page, debouncedSearch, statusFilter, selectedBranchId, tabConfig.path]);
 
   useEffect(() => {
     load();
@@ -105,7 +173,7 @@ export default function GuestInbox() {
 
   useEffect(() => {
     setPage(1);
-  }, [activeTab, search, statusFilter, selectedBranchId]);
+  }, [activeTab, debouncedSearch, statusFilter, selectedBranchId]);
 
   const openDetail = (row) => {
     setDetail(row);
@@ -124,7 +192,7 @@ export default function GuestInbox() {
       return;
     }
 
-    message.success("Status updated");
+    message.success("Inquiry status updated successfully");
     setDetail(null);
     load();
   };
@@ -132,6 +200,13 @@ export default function GuestInbox() {
   const card = dark ? "bg-gray-800 border-gray-700" : "bg-white border-[#D9E2EC]";
   const titleCls = dark ? "text-gray-100" : "text-[#102A43]";
   const subText = dark ? "text-gray-400" : "text-[#829AB1]";
+
+  const detailTitle = useMemo(() => {
+    if (!detail) return "Inquiry details";
+    if (activeTab === "activity") return "Activity booking";
+    if (activeTab === "service") return "Service inquiry";
+    return "Contact message";
+  }, [detail, activeTab]);
 
   return (
     <div className={`min-h-full rounded-xl p-4 ${dark ? "bg-gray-900" : "bg-[#F5F8FC]"}`}>
@@ -183,8 +258,8 @@ export default function GuestInbox() {
             <div className="relative">
               <MdSearch className={`absolute left-3 top-1/2 -translate-y-1/2 ${subText}`} />
               <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Search guest or title…"
                 className={`pl-9 pr-3 py-1.5 text-xs rounded-lg border w-52 ${dark ? "bg-gray-700 border-gray-600 text-gray-100" : "border-[#D9E2EC]"}`}
               />
@@ -240,7 +315,7 @@ export default function GuestInbox() {
 
       <Modal
         open={Boolean(detail)}
-        title="Inquiry details"
+        title={detailTitle}
         onCancel={() => setDetail(null)}
         footer={[
           <Button key="close" onClick={() => setDetail(null)}>Close</Button>,
@@ -252,20 +327,11 @@ export default function GuestInbox() {
         ]}
       >
         {detail && (
-          <div className="space-y-3 text-sm">
-            <p><strong>Guest:</strong> {detail.guest_name}</p>
-            <p><strong>Email:</strong> {detail.guest_email}</p>
-            <p><strong>Phone:</strong> {detail.guest_phone}</p>
-            {detail.resort_name && <p><strong>Sanctuary:</strong> {detail.resort_name}</p>}
-            {detail.message && (
-              <p className="whitespace-pre-wrap"><strong>Message:</strong> {detail.message}</p>
-            )}
-            {detail.special_requests && (
-              <p className="whitespace-pre-wrap"><strong>Notes:</strong> {detail.special_requests}</p>
-            )}
+          <div className="space-y-4">
+            <InquiryDetailBody tab={activeTab} detail={detail} />
             {canUpdate && (
-              <div>
-                <label className="block text-xs font-medium mb-1">Status</label>
+              <div className="pt-2 border-t border-[#D9E2EC]">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-[#829AB1] mb-1">Status</label>
                 <Select
                   className="w-full"
                   value={detailStatus}

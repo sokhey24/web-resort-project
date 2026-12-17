@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Alert, Avatar, Badge, Button, Card, DatePicker, Empty, Form, Input, Modal,
-  Popconfirm, Select, Spin, Switch, Table, Tabs, Tag, Upload, message,
+  Popconfirm, Select, Spin, Table, Tabs, Tag, Upload, message,
 } from "antd";
 import {
-  CameraOutlined, DeleteOutlined, DesktopOutlined, HistoryOutlined,
-  BellOutlined, LockOutlined, LogoutOutlined, MailOutlined, MobileOutlined, PhoneOutlined,
+  BgColorsOutlined, CameraOutlined, DeleteOutlined, DesktopOutlined, HistoryOutlined,
+  LockOutlined, LogoutOutlined, MailOutlined, MobileOutlined, PhoneOutlined,
   SafetyOutlined, SaveOutlined, UserOutlined,
 } from "@ant-design/icons";
+import { Link } from "react-router-dom";
 import { useDarkMode } from "../../util/DarkModeContext";
 import { ProfileStore } from "../../store/ProfileStore";
 import { request } from "../../util/request";
 import useRole, { ROLES } from "../../util/useRole";
+import { getPanelRoleLabel } from "../../util/panelRoleLabel";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 
@@ -51,7 +53,7 @@ const formatStat = (value) => {
 
 export default function ProfileAccount() {
   const dark = useDarkMode();
-  const { profile, setProfile, permission } = ProfileStore();
+  const { profile, setProfile, permission, roles: storeRoles } = ProfileStore();
   const { isAdmin, hasRole } = useRole();
   const isAdminUser = isAdmin || hasRole(ROLES.ADMIN);
 
@@ -317,10 +319,7 @@ export default function ProfileAccount() {
   };
 
   const avatarUrl = profile?.profile_image_url;
-  const roles = Array.isArray(profile?.roles)
-    ? profile.roles.map((r) => (typeof r === "string" ? r : r?.name)).filter(Boolean)
-    : [];
-  const roleLabel = roles.length ? roles.map(formatRole).join(", ") : "User";
+  const roleLabel = getPanelRoleLabel(profile, storeRoles);
 
   const sessionColumns = useMemo(() => [
     {
@@ -446,8 +445,8 @@ export default function ProfileAccount() {
           <h1 className={`text-[26px] font-bold leading-tight ${titleCls}`}>Profile Account</h1>
           <p className={`text-sm mt-1 ${subText}`}>
             {isAdminUser
-              ? "Manage your personal details, security, notifications, activity, and device sessions."
-              : "Manage your personal details, security, and notification preferences."}
+              ? "Manage your personal details, security, appearance, activity, and device sessions."
+              : "Manage your personal details, security, and appearance preferences."}
           </p>
         </div>
       </div>
@@ -690,7 +689,7 @@ export default function ProfileAccount() {
           },
           {
             key: "preferences",
-            label: <span><BellOutlined /> Notification</span>,
+            label: <span><BgColorsOutlined /> Appearance & Language</span>,
             children: (
               <Card className={`shadow-sm ${card}`} bordered={false}>
                 <Form form={preferencesForm} layout="vertical" onFinish={handleUpdatePreferences} size="large">
@@ -708,31 +707,20 @@ export default function ProfileAccount() {
                       <Select options={LANG_OPTIONS} />
                     </Form.Item>
                   </div>
-                  <h3 className={`text-base font-semibold mb-3 ${titleCls}`}>Notifications</h3>
-                  {[
-                    ["email", "Email notifications", "Account and security messages by email"],
-                    ["system", "System notifications", "Operational alerts inside the dashboard"],
-                    ["booking", "Booking notifications", "Reservations, check-in, and check-out updates"],
-                    ["restaurant", "Restaurant notifications", "Orders, tables, and restaurant billing"],
-                  ].map(([name, title, hint]) => (
-                    <div key={name} className={`flex items-center justify-between rounded-lg border px-4 py-3 mb-3 ${dark ? "border-gray-700" : "border-[#D9E2EC]"}`}>
-                      <div>
-                        <div className={`font-medium ${titleCls}`}>{title}</div>
-                        <div className={`text-sm ${muted}`}>{hint}</div>
-                      </div>
-                      <Form.Item name={["notifications", name]} valuePropName="checked" className="!mb-0">
-                        <Switch aria-label={title} />
-                      </Form.Item>
+                  <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mt-2 mb-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-foreground">Manage Alert Channels & Sounds</h4>
+                      <p className="text-xs text-muted-foreground">Configure in-app bell notifications, sound chimes, and email triggers.</p>
                     </div>
-                  ))}
-                  <Form.Item name={["notifications", "payment"]} valuePropName="checked" hidden>
-                    <Switch />
-                  </Form.Item>
-                  <Form.Item name={["notifications", "marketing"]} valuePropName="checked" hidden>
-                    <Switch />
-                  </Form.Item>
+                    <Link
+                      to="/settings/notification"
+                      className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-600 transition text-center shrink-0"
+                    >
+                      Notification Settings →
+                    </Link>
+                  </div>
                   <Button type="primary" htmlType="submit" loading={savingPrefs} icon={<SaveOutlined />} className="!bg-[#FF6B00] !border-[#FF6B00] mt-2">
-                    Save notifications
+                    Save preferences
                   </Button>
                 </Form>
               </Card>

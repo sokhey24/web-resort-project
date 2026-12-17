@@ -5,6 +5,8 @@ import { request } from "../../util/request";
 import { bookingRoomLabel, fmtAmt, methodLabel } from "./paymentHelpers";
 import { fmtDateTime } from "../../util/fmtDateTime";
 
+const LATE_CAPTURE_GRACE_MS = 12_000;
+
 function renderQr(host, payment) {
   if (!host || !payment) return;
   const svg = payment.qr_svg;
@@ -55,6 +57,18 @@ function normalizeKhqrPayment(raw) {
   };
 }
 
+function verifyResponseNeedsReconciliation(res) {
+  if (!res) return false;
+  if (res.status === "reconciliation_needed") return true;
+  if (res.needs_reconciliation) return true;
+  const data = res.data ?? res.payment;
+  if (!data) return false;
+  if (data.needs_reconciliation) return true;
+  if (data.reference?.needs_reconciliation) return true;
+  if (data.booking?.needs_reconciliation) return true;
+  return false;
+}
+
 export default function KhqrPaymentModal({
   booking,
   open,
@@ -69,32 +83,51 @@ export default function KhqrPaymentModal({
   const [receipt, setReceipt] = useState(null);
   const [countdown, setCountdown] = useState("05:00");
   const [generating, setGenerating] = useState(false);
+  const [inGraceWindow, setInGraceWindow] = useState(false);
   const qrRef = useRef(null);
   const pollRef = useRef(null);
   const timerRef = useRef(null);
+  const graceRef = useRef(null);
   const verifyBusy = useRef(false);
   const stopped = useRef(false);
+  const sessionGen = useRef(0);
 
   const shell = dark ? "bg-gray-800 border border-gray-700 text-gray-100" : "bg-white";
   const sub = dark ? "text-gray-400" : "text-[#486581]";
   const bankLabel = gatewayTitle(gateway);
 
-  const cleanup = useCallback(() => {
-    stopped.current = true;
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
+  const cleanup = useCallback((options = {}) => {
+    const { keepPolling = false } = options;
+    if (!keepPolling) {
+      stopped.current = true;
+      sessionGen.current += 1;
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
     }
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (graceRef.current) {
+      clearTimeout(graceRef.current);
+      graceRef.current = null;
+    }
     verifyBusy.current = false;
+    setInGraceWindow(false);
   }, []);
 
   const startTimer = useCallback((seconds) => {
     if (timerRef.current) clearInterval(timerRef.current);
+    if (graceRef.current) {
+      clearTimeout(graceRef.current);
+      graceRef.current = null;
+    }
+    const generation = sessionGen.current;
     let remaining = Math.max(0, Number(seconds) || 300);
+    let graceStarted = false;
+
     const tick = () => {
       const m = String(Math.floor(remaining / 60)).padStart(2, "0");
       const s = String(remaining % 60).padStart(2, "0");
@@ -102,8 +135,18 @@ export default function KhqrPaymentModal({
       if (remaining <= 0) {
         clearInterval(timerRef.current);
         timerRef.current = null;
-        cleanup();
-        setPhase("expired");
+        if (!graceStarted) {
+          graceStarted = true;
+          setInGraceWindow(true);
+          setCountdown("00:00");
+          graceRef.current = setTimeout(() => {
+            graceRef.current = null;
+            if (generation !== sessionGen.current || stopped.current) return;
+            cleanup();
+            setPhase("expired");
+            setInGraceWindow(false);
+          }, LATE_CAPTURE_GRACE_MS);
+        }
         return;
       }
       remaining -= 1;
@@ -121,6 +164,15 @@ export default function KhqrPaymentModal({
         ? await request("admin/khqr/verify", "post", { md5: String(md5).toLowerCase() })
         : await request(`admin/payments/${pay.id}/khqr/verify`, "post", {});
       if (stopped.current) return;
+
+      if (res?.status === "reconciliation_needed" || verifyResponseNeedsReconciliation(res)) {
+        cleanup();
+        setReceipt(res?.data ?? null);
+        setPhase("reconciliation_needed");
+        message.info("Payment captured — flagged for manager reconciliation.");
+        return;
+      }
+
       if (res?.paid) {
         cleanup();
         setReceipt(res?.data ?? null);
@@ -129,17 +181,28 @@ export default function KhqrPaymentModal({
         onPaid?.(res);
         return;
       }
+
       if (res?.status === "api_error") {
         return;
       }
+
       if (["expired", "failed", "invalid"].includes(res?.status)) {
+        if (verifyResponseNeedsReconciliation(res)) {
+          cleanup();
+          setReceipt(res?.data ?? null);
+          setPhase("reconciliation_needed");
+          return;
+        }
+        if (inGraceWindow || graceRef.current) {
+          return;
+        }
         cleanup();
         setPhase("expired");
       }
     } finally {
       verifyBusy.current = false;
     }
-  }, [cleanup, onPaid]);
+  }, [cleanup, inGraceWindow, onPaid]);
 
   const startPoll = useCallback((pay) => {
     if (pollRef.current) clearInterval(pollRef.current);
@@ -155,6 +218,7 @@ export default function KhqrPaymentModal({
       setPhase("expired");
       return;
     }
+    sessionGen.current += 1;
     setPayment(normalized);
     setPhase("waiting");
     requestAnimationFrame(() => renderQr(qrRef.current, normalized));
@@ -163,7 +227,7 @@ export default function KhqrPaymentModal({
   }, [startPoll, startTimer]);
 
   const generateQr = useCallback(async () => {
-    if (generating) return;
+    if (generating || phase === "reconciliation_needed") return;
     setGenerating(true);
     setPhase("loading");
     setReceipt(null);
@@ -178,7 +242,7 @@ export default function KhqrPaymentModal({
     } finally {
       setGenerating(false);
     }
-  }, [booking.id, beginSession, gateway, generating]);
+  }, [booking.id, beginSession, gateway, generating, phase]);
 
   useEffect(() => {
     if (!open) {
@@ -189,6 +253,7 @@ export default function KhqrPaymentModal({
       return undefined;
     }
     stopped.current = false;
+    sessionGen.current += 1;
     const resume = normalizeKhqrPayment(initialPayment);
     if (resume?.khqr_md5 && resume.seconds_remaining > 0 && (resume.qr_payload || resume.qr_svg)) {
       beginSession(resume);
@@ -209,6 +274,7 @@ export default function KhqrPaymentModal({
     : fmtAmt(booking.balance_due ?? booking.total_amount ?? 0);
   const receiptAmt = receipt?.amount != null ? fmtAmt(receipt.amount) : amountLabel;
   const roomLabel = bookingRoomLabel(booking);
+  const disableRegenerate = phase === "reconciliation_needed" || inGraceWindow;
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 px-3 py-4" role="presentation">
@@ -223,6 +289,30 @@ export default function KhqrPaymentModal({
           <Button aria-label="Close payment dialog" onClick={() => { cleanup(); onClose(); }} icon={<MdClose size={16} />} />
         </div>
 
+        {phase === "reconciliation_needed" && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100 p-4 text-sm leading-relaxed">
+              <p className="font-semibold mb-1">Payment detected after session hold elapsed</p>
+              <p>Funds were captured on Bakong. This payment is marked for manager reconciliation. Do not regenerate a QR for the same charge.</p>
+            </div>
+            <div className={`text-left text-xs rounded-lg p-3 space-y-1 ${dark ? "bg-gray-700/50" : "bg-[#F5F8FC]"}`}>
+              <div className="flex justify-between gap-2">
+                <span className={sub}>Amount</span>
+                <span className="font-semibold">{receiptAmt}</span>
+              </div>
+              {receipt?.payment_id && (
+                <div className="flex justify-between gap-2">
+                  <span className={sub}>Payment ID</span>
+                  <span className="font-mono">{receipt.payment_id}</span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-center gap-2">
+              <Button type="primary" className="bg-amber-600" onClick={() => { cleanup(); onClose(); }}>Close</Button>
+            </div>
+          </div>
+        )}
+
         {phase === "loading" && (
           <div className="text-center py-10">
             <Spin size="large" />
@@ -232,6 +322,11 @@ export default function KhqrPaymentModal({
 
         {phase === "waiting" && (
           <>
+            {inGraceWindow && (
+              <div className="mb-3 rounded-lg border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100 px-3 py-2 text-xs">
+                QR timer ended — still checking Bakong for up to 12 seconds for in-flight payments…
+              </div>
+            )}
             <div className="rounded-t-lg bg-[#E1232E] text-white text-center py-2 text-sm font-bold tracking-wide mb-0">
               KHQR
             </div>
@@ -265,7 +360,7 @@ export default function KhqrPaymentModal({
             </p>
             <p className="text-center text-sm mb-4 flex items-center justify-center gap-2">
               <span className="inline-block w-2 h-2 rounded-full bg-[#FF6B00] animate-pulse" aria-hidden="true" />
-              {generating ? "Generating QR…" : "Waiting for payment…"}
+              {generating ? "Generating QR…" : inGraceWindow ? "Verifying late payment…" : "Waiting for payment…"}
             </p>
             <div className="flex justify-center">
               <Button onClick={() => { cleanup(); onClose(); }} disabled={generating}>Cancel</Button>
@@ -311,7 +406,14 @@ export default function KhqrPaymentModal({
             <p className="text-lg font-semibold mb-2">QR code expired</p>
             <p className={`text-sm mb-4 ${sub}`}>This payment session has expired.</p>
             <div className="flex justify-center gap-2 flex-wrap">
-              <Button type="primary" className="bg-[#FF6B00]" onClick={() => { stopped.current = false; generateQr(); }}>Try again</Button>
+              <Button
+                type="primary"
+                className="bg-[#FF6B00]"
+                disabled={disableRegenerate}
+                onClick={() => { stopped.current = false; sessionGen.current += 1; generateQr(); }}
+              >
+                Try again
+              </Button>
               <Button onClick={() => { cleanup(); onClose(); }}>Cancel</Button>
             </div>
           </div>

@@ -3,15 +3,21 @@ import {
   resolveStorageBaseUrl,
 } from './resolveBackendUrl.js';
 
-const apiRoot = resolveApiBaseUrl(import.meta.env.VITE_API_URL);
+const viteEnv =
+  typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
 
-const truthy = (value) => value === 'true' || value === '1';
+const apiRoot = resolveApiBaseUrl(viteEnv.VITE_API_URL);
+
+/** Never enable mock activity booking in production builds. */
+export const activitiesFrontendOnly = viteEnv.PROD
+  ? false
+  : viteEnv.VITE_ACTIVITIES_FRONTEND_ONLY === 'true';
 
 export const config = {
   apiUrl: `${apiRoot}/`,
-  imageUrl: resolveStorageBaseUrl(import.meta.env.VITE_IMAGE_URL),
-  /** Demo catalog + simulated booking (no POST). Turn off when CMS + API are ready. */
-  activitiesFrontendOnly: truthy(import.meta.env.VITE_ACTIVITIES_FRONTEND_ONLY),
+  imageUrl: resolveStorageBaseUrl(viteEnv.VITE_IMAGE_URL),
+  /** Demo catalog + simulated booking (no POST). Locked false when PROD. */
+  activitiesFrontendOnly,
 };
 
 export default config;

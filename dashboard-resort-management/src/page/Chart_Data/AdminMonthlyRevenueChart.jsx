@@ -9,28 +9,8 @@ import {
   YAxis,
 } from "recharts";
 import { useDarkMode } from "../../util/DarkModeContext";
-
-const MONTH_ORDER = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const formatCurrency = (value) => `$${Number(value).toLocaleString("en-US")}`;
-
-function normalizeMonthlyRows(monthlyRevenue) {
-  if (!Array.isArray(monthlyRevenue) || monthlyRevenue.length === 0) return [];
-
-  const byKey = new Map();
-  monthlyRevenue.forEach((row) => {
-    const name = row.month;
-    const idx = MONTH_ORDER.findIndex((m) => m.toLowerCase() === String(name).toLowerCase());
-    const short = idx >= 0 ? MONTH_SHORT[idx] : String(name).slice(0, 3);
-    byKey.set(short, { month: short, revenue: Number(row.revenue) || 0, sort: idx >= 0 ? idx : 99 });
-  });
-
-  return [...byKey.values()].sort((a, b) => a.sort - b.sort);
-}
+import { formatChartAxisMoney, formatCurrency } from "../../util/chartMoney";
+import { normalizeMonthlyRevenueSeries } from "../../util/monthlyChartSeries";
 
 function CustomTooltip({ active, payload, label, dark }) {
   if (!active || !payload?.length) return null;
@@ -56,7 +36,7 @@ function CustomTooltip({ active, payload, label, dark }) {
 
 export default function AdminMonthlyRevenueChart({ monthlyRevenue = [], loading = false, year }) {
   const dark = useDarkMode();
-  const chartRows = useMemo(() => normalizeMonthlyRows(monthlyRevenue), [monthlyRevenue]);
+  const chartRows = useMemo(() => normalizeMonthlyRevenueSeries(monthlyRevenue), [monthlyRevenue]);
 
   const axisColor = dark ? "#9ca3af" : "#6b7280";
   const gridColor = dark ? "#374151" : "#e5e7eb";
@@ -84,30 +64,32 @@ export default function AdminMonthlyRevenueChart({ monthlyRevenue = [], loading 
         </div>
       </div>
 
-      <div className="h-[350px] w-full">
+      <div className="h-[350px] w-full min-w-0">
         {loading ? (
           <div className={`h-full w-full rounded-lg animate-pulse ${dark ? "bg-gray-700/50" : "bg-slate-100"}`} />
-        ) : chartRows.length === 0 ? (
-          <div className={`flex h-full items-center justify-center text-sm ${dark ? "text-gray-400" : "text-slate-500"}`}>
-            No paid revenue for this period.
-          </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartRows} margin={{ top: 10, right: 10, left: 10, bottom: 5 }}>
+            <BarChart
+              data={chartRows}
+              margin={{ top: 10, right: 16, left: 4, bottom: 8 }}
+              barCategoryGap="18%"
+              barGap={2}
+            >
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridColor} />
               <XAxis
                 dataKey="month"
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: axisColor, fontSize: 12 }}
+                tick={{ fill: axisColor, fontSize: 11 }}
+                interval={0}
                 dy={8}
               />
               <YAxis
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: axisColor, fontSize: 12 }}
-                width={65}
-                tickFormatter={(value) => `$${value / 1000}k`}
+                tick={{ fill: axisColor, fontSize: 11 }}
+                width={56}
+                tickFormatter={formatChartAxisMoney}
               />
               <Tooltip
                 content={<CustomTooltip dark={dark} />}
@@ -117,8 +99,8 @@ export default function AdminMonthlyRevenueChart({ monthlyRevenue = [], loading 
                 dataKey="revenue"
                 name="Paid revenue"
                 fill="#3b82f6"
-                radius={[5, 5, 0, 0]}
-                maxBarSize={14}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={48}
                 animationDuration={1000}
               />
             </BarChart>

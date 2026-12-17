@@ -62,12 +62,86 @@ export const clearAdminSession = () => {
   } catch {
     // ignore
   }
+  try {
+    localStorage.removeItem(PROFILE_STORE_KEY);
+  } catch {
+    // ignore
+  }
   clearAuth();
 };
 
+/** Drop session cookies and persisted auth keys when credentials are revoked. */
+/** Default inactivity logout when general settings are not yet loaded (15 minutes). */
+export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+const IDLE_TIMEOUT_CACHE_KEY = "rms.idle_timeout_minutes";
+
+/** Cache admin-configured session timeout for idle timer (minutes). */
+export function cacheIdleTimeoutMinutes(minutes) {
+  try {
+    const m = Number(minutes);
+    if (Number.isFinite(m) && m >= 5) {
+      sessionStorage.setItem(IDLE_TIMEOUT_CACHE_KEY, String(m));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Resolve idle logout duration from cache or default (not server-authoritative). */
+export function getIdleTimeoutMs() {
+  try {
+    const cached = sessionStorage.getItem(IDLE_TIMEOUT_CACHE_KEY);
+    if (cached) {
+      const minutes = Number(cached);
+      if (Number.isFinite(minutes) && minutes >= 5) {
+        return minutes * 60 * 1000;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_IDLE_TIMEOUT_MS;
+}
+
+/** Force logout after client-side idle timeout (clears tokens, redirects to login). */
+export function logoutDueToIdle() {
+  wipeClientStorage();
+  try {
+    window.dispatchEvent(new CustomEvent("admin:session-expired"));
+  } catch {
+    // ignore
+  }
+  const path = window.location.pathname || "";
+  const onLoginRoute = path === "/login" || path.endsWith("/login");
+  if (!onLoginRoute) {
+    const next = `${window.location.pathname}${window.location.search}`;
+    const from = next && next !== "/" ? `&from=${encodeURIComponent(next)}` : "";
+    window.location.assign(`/login?reason=idle_timeout${from}`);
+  }
+}
+
+export function wipeClientStorage() {
+  clearAdminSession();
+  try {
+    ["access_token", "user", PROFILE_STORE_KEY].forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // ignore
+  }
+  try {
+    document.cookie.split(";").forEach((part) => {
+      const name = part.split("=")[0]?.trim();
+      if (!name) return;
+      document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/`;
+    });
+  } catch {
+    // ignore
+  }
+}
+
 export function isAuthApiPath(url = "") {
   const path = String(url).replace(/^\/+/, "").split("?")[0].toLowerCase();
-  return /^(auth\/login|auth\/register|auth\/forgot-password|auth\/verify-otp|auth\/reset-password|auth\/two-factor)/.test(
+  return /^(auth\/login|auth\/register|auth\/forgot-password|auth\/verify-otp|auth\/reset-password|auth\/two-factor|auth\/login\/verify-otp|auth\/login\/resend-otp)/.test(
     path
   );
 }

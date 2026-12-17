@@ -25,16 +25,24 @@ export async function queryBranchesPage(params) {
   return { rows, meta: payload };
 }
 
+/** Lightweight branch row — cacheable independently of room inventory. */
+export async function queryBranchDetail(branchId) {
+  const branchRow = await fetchBranch(branchId);
+  return mapBranchDetailFromApi(branchRow);
+}
+
+export async function queryBranchRooms(branchId, stayParams = {}) {
+  const roomsPayload = await fetchBranchRooms(branchId, { per_page: 50, ...stayParams });
+  return (roomsPayload?.data ?? []).map(mapRoomFromApi).filter(Boolean);
+}
+
+/** @deprecated Prefer separate `queryBranchDetail` + `queryBranchRooms` for progressive UI. */
 export async function queryBranchDetailBundle(branchId, stayParams = {}) {
-  const [branchRow, roomsPayload] = await Promise.all([
-    fetchBranch(branchId),
-    fetchBranchRooms(branchId, { per_page: 50, ...stayParams }),
+  const [resort, rooms] = await Promise.all([
+    queryBranchDetail(branchId),
+    queryBranchRooms(branchId, stayParams),
   ]);
-
-  const mappedBranch = mapBranchDetailFromApi(branchRow);
-  const mappedRooms = (roomsPayload?.data ?? []).map(mapRoomFromApi).filter(Boolean);
-
-  return { resort: mappedBranch, rooms: mappedRooms };
+  return { resort, rooms };
 }
 
 export async function queryResortsPage(params) {
@@ -56,14 +64,14 @@ export async function queryResortDetailBundle(resortId) {
   return { resort: mappedResort, rooms: mappedRooms };
 }
 
-export async function queryRoomsPage(params) {
-  const payload = await fetchRooms(params);
+export async function queryRoomsPage(params, { signal } = {}) {
+  const payload = await fetchRooms(params, { signal });
   const rows = (payload?.data ?? []).map(mapRoomFromApi).filter(Boolean);
   return { rows, meta: payload };
 }
 
-export async function queryRoomDetail(roomId) {
-  const row = await fetchRoom(roomId);
+export async function queryRoomDetail(roomId, { signal } = {}) {
+  const row = await fetchRoom(roomId, { signal });
   return mapRoomFromApi(row);
 }
 

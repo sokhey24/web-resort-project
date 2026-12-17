@@ -54,12 +54,21 @@ class CustomerLoyaltyIsolationTest extends TestCase
         $this->assertSame('Silver', $bobLoyalty['tier']);
     }
 
-    public function test_auth_me_returns_null_loyalty_when_no_record(): void
+    public function test_auth_me_auto_enrolls_bronze_when_no_record(): void
     {
         $user = $this->customer('none@example.com');
         Sanctum::actingAs($user);
 
         $loyalty = $this->getJson('/api/auth/me')->assertOk()->json('user.loyalty');
-        $this->assertNull($loyalty);
+        $this->assertSame(0, $loyalty['points']);
+        $this->assertSame('Bronze', $loyalty['tier']);
+        $this->assertSame(1000, $loyalty['points_target']);
+
+        $this->assertDatabaseHas('customer_loyalty', [
+            'user_id' => $user->id,
+            'points' => 0,
+            'tier' => 'Bronze',
+            'points_target' => 1000,
+        ]);
     }
 }

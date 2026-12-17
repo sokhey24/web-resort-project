@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { easeLuxury, motionDuration } from '../../motion/presets.js';
+import { easeLuxury } from '../../motion/presets.js';
+import { HERO_HEIGHT_HOME_CLASS } from '../../util/layoutMetrics.js';
 
 const heroStagger = {
   hidden: {},
@@ -25,36 +26,56 @@ function heroItem(reduced) {
 
 export const HeroSection = ({
   image,
+  video,
+  mediaType = 'image',
   title,
   subtitle,
   badge,
   children,
-  heightClass = 'min-h-[580px] lg:min-h-[640px]',
+  heightClass = HERO_HEIGHT_HOME_CLASS,
+  disableZoom = false,
+  scrimClassName = 'from-slate-950/70 via-slate-950/20 to-slate-950/30',
 }) => {
   const reduced = useReducedMotion();
+  const shouldPlayVideo = mediaType === 'video' && Boolean(video) && !reduced;
 
   return (
     <section
-      className={`relative w-full ${heightClass} flex flex-col justify-center items-center overflow-hidden pt-20 pb-16`}
+      className={`relative w-full ${heightClass} flex flex-col justify-center items-center overflow-hidden pb-10 sm:pb-16`}
+      style={{
+        paddingTop: 'calc(var(--site-header-height, 68px) + max(1rem, env(safe-area-inset-top, 0px)) + 0.75rem)',
+      }}
     >
       <div className="absolute inset-0 z-0 bg-slate-950 overflow-hidden">
-        {image && (
+        {shouldPlayVideo ? (
+          <video
+            autoPlay
+            loop
+            muted
+            playsInline
+            poster={image}
+            className="absolute inset-0 w-full h-full object-cover z-0"
+            aria-hidden
+          >
+            <source src={video} type="video/mp4" />
+          </video>
+        ) : image ? (
           <motion.img
             src={image}
-            alt={title}
-            className="w-full h-full object-cover object-center"
+            alt={title || 'Hero banner'}
+            fetchPriority="high"
+            decoding="async"
+            className="w-full h-full object-cover object-center will-change-transform [backface-visibility:hidden]"
             initial={{ scale: 1 }}
-            animate={reduced ? { scale: 1 } : { scale: 1.04 }}
+            animate={reduced || disableZoom ? { scale: 1 } : { scale: [1, 1.015, 1] }}
             transition={{
-              duration: motionDuration.ambient,
-              ease: 'linear',
-              repeat: reduced ? 0 : Infinity,
-              repeatType: 'mirror',
+              duration: 16,
+              repeat: reduced || disableZoom ? 0 : Infinity,
+              ease: 'easeInOut',
             }}
           />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-bg via-slate-950/75 to-slate-950/40" />
-        <div className="absolute inset-0 bg-black/35" />
+        ) : null}
+        <div className={`absolute inset-0 bg-gradient-to-t ${scrimClassName}`} />
       </div>
 
       <motion.div
@@ -67,7 +88,7 @@ export const HeroSection = ({
         {badge && (
           <motion.div
             variants={heroItem(reduced)}
-            className="mb-4 inline-flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-gold-light bg-gold/20 backdrop-blur-md px-3.5 py-1 rounded-full border border-gold/40"
+            className="mb-4 inline-flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-gold-light bg-gold/20 backdrop-blur-md px-3.5 py-1 rounded-full border border-gold/40 drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]"
           >
             <span>{badge}</span>
           </motion.div>
@@ -75,7 +96,7 @@ export const HeroSection = ({
 
         <motion.h1
           variants={heroItem(reduced)}
-          className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-bold font-serif text-white tracking-tight leading-[1.15] max-w-4xl text-balance drop-shadow-sm mb-4"
+          className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-bold font-serif text-white tracking-tight leading-[1.15] max-w-4xl text-balance drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)] mb-4"
         >
           {title}
         </motion.h1>
@@ -83,7 +104,7 @@ export const HeroSection = ({
         {subtitle && (
           <motion.p
             variants={heroItem(reduced)}
-            className="text-base sm:text-lg md:text-xl text-slate-200/90 max-w-2xl text-balance leading-relaxed mb-8 font-light"
+            className="text-base sm:text-lg md:text-xl text-slate-200/90 max-w-2xl text-balance leading-relaxed mb-8 font-light drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]"
           >
             {subtitle}
           </motion.p>

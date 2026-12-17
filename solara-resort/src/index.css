@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* Class-based dark mode: respect `.dark` set by AppContext / index.html boot script.
+   Does not touch semantic tokens (--color-bg, --color-text, etc.) which are driven by [data-theme]. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: 'Poppins', 'Kantumruy Pro', system-ui, sans-serif;
   --font-serif: 'Playfair Display', 'Kantumruy Pro', Georgia, serif;
@@ -28,6 +32,18 @@
   --radius-button: 10px;
   --radius-input: 10px;
   --radius-modal: 16px;
+}
+
+:root {
+  /* Pre-hydrate navbar clearance (compact single-row <640px); updated by ResizeObserver after mount. */
+  --site-header-height: 68px;
+}
+
+@media (min-width: 640px) {
+  :root {
+    /* Utility bar + main row (pre-hydrate; ResizeObserver refines) */
+    --site-header-height: 123px;
+  }
 }
 
 :root, [data-theme="dark"] {
@@ -77,6 +93,34 @@
 html {
   font-family: var(--font-sans);
   scroll-behavior: smooth;
+  overflow-x: clip;
+  scrollbar-gutter: stable;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#main-content {
+  min-width: 0;
+}
+
+/* Route pages: room for fixed dining cart / concierge (see layoutMetrics). */
+.pb-page-safe {
+  padding-bottom: max(6rem, calc(1.5rem + env(safe-area-inset-bottom, 0px)));
+}
+
+@keyframes concierge-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fadeIn {
+  animation: concierge-fade-in 0.35s ease-out forwards;
 }
 
 @keyframes activity-marquee-rtl {
@@ -134,6 +178,24 @@ body {
   background-color: var(--color-bg);
   color: var(--color-text);
   overflow-x: hidden;
+  min-width: 0;
+}
+
+img,
+video {
+  max-width: 100%;
+}
+
+/* Block-level media with explicit object-cover + absolute positioning keeps layout via parent. */
+img.object-cover,
+video.object-cover,
+.absolute img,
+.absolute video {
+  max-width: none;
+}
+
+.overflow-wrap-anywhere {
+  overflow-wrap: anywhere;
 }
 
 /* Custom scrollbar */
@@ -152,36 +214,58 @@ body {
   background: var(--color-gold);
 }
 
-/* Khmer Typography Optimization */
+/* Khmer typography — avoid global button !important rules that reflow layout on language toggle */
 html[lang="km"] {
-  font-family: 'Kantumruy Pro', 'Poppins', system-ui, sans-serif;
+  --khmer-line-height: 1.65;
+  font-family: var(--font-khmer, 'Kantumruy Pro', 'Siemreap', system-ui, sans-serif);
+}
+
+html[lang="km"] body {
+  font-family: var(--font-khmer, 'Kantumruy Pro', 'Siemreap', system-ui, sans-serif);
 }
 
 html[lang="km"] body,
 html[lang="km"] p,
 html[lang="km"] span,
-html[lang="km"] a,
 html[lang="km"] label,
 html[lang="km"] table,
 html[lang="km"] td,
 html[lang="km"] th {
-  line-height: 1.75 !important;
+  line-height: var(--khmer-line-height);
 }
 
 html[lang="km"] input,
 html[lang="km"] select,
 html[lang="km"] textarea {
-  min-height: 42px !important;
-  line-height: 1.75 !important;
-  padding-top: 8px !important;
-  padding-bottom: 8px !important;
+  min-height: 42px;
+  line-height: var(--khmer-line-height);
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
-html[lang="km"] button {
-  min-height: 42px !important;
-  line-height: 1.65 !important;
-  padding-top: 6px !important;
-  padding-bottom: 6px !important;
+html[lang="km"] button,
+html[lang="km"] a {
+  line-height: 1.5;
+}
+
+.font-khmer {
+  line-height: var(--khmer-line-height, 1.65);
+}
+
+/* Compact pill controls (back nav, badges, lang toggles) — exempt from touch-target inflation */
+.pill-button,
+[data-pill="true"],
+.pill-btn-km-safe {
+  min-height: unset !important;
+  line-height: 1.5 !important;
+  padding-top: unset !important;
+  padding-bottom: unset !important;
+}
+
+button,
+a {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 html[lang="km"] .font-serif,
@@ -194,3 +278,45 @@ html[lang="km"] h4 {
   line-height: 1.45 !important;
 }
 
+/* CMS legal markdown (server-rendered HTML) */
+.legal-cms-body h2 {
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+}
+.legal-cms-body h3 {
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+.legal-cms-body p {
+  margin-bottom: 0.75rem;
+}
+.legal-cms-body ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+  margin-bottom: 0.75rem;
+}
+.legal-cms-body li {
+  margin-bottom: 0.35rem;
+}
+.legal-cms-body a {
+  color: var(--color-gold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.legal-cms-body strong {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+/* Suppress Leaflet / Esri / OSM attribution watermark strip */
+.leaflet-control-attribution {
+  display: none !important;
+}

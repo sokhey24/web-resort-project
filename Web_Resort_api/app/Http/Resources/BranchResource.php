@@ -20,6 +20,9 @@ class BranchResource extends JsonResource
                 'contact_phone' => $this->contact_phone,
                 'contact_email' => $this->contact_email,
                 'status' => $this->status,
+                'has_dining' => $this->foodCategories()->where('status', 'active')->exists()
+                    || $this->restaurants()->where('status', 'active')->exists(),
+                'dining_count' => $this->foodCategories()->where('status', 'active')->count(),
             ];
         }
 

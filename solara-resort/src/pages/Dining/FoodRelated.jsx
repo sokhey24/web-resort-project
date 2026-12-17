@@ -1,92 +1,57 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { getMenuItemById } from '../../data/diningData.js';
-import { formatCurrency } from '../../util/currency.js';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ROUTES } from '../../config/routes.js';
 import { paginateItems } from '../../util/paginateList.js';
-import { Button } from '../../components/ui/Button.jsx';
-import { Pagination } from '../../components/common/Pagination.jsx';
+import { ListPagination } from '../../components/ui/ListPagination.jsx';
+import { DishCard } from '../../components/dining/DishCard.jsx';
 
-const DEFAULT_PAGE_SIZE = 4;
+export const DEFAULT_PAGE_SIZE = 8;
 
-/**
- * Same-category dishes first, then other menu items (excluding current).
- */
-export function getRelatedFoodItems(currentDish, allDishes) {
-  if (!currentDish || !allDishes?.length) return [];
-
-  const sameCategory = allDishes.filter(
-    (item) => item.category === currentDish.category && item.id !== currentDish.id
-  );
-  const other = allDishes.filter(
-    (item) => item.category !== currentDish.category && item.id !== currentDish.id
-  );
-
-  return [...sameCategory, ...other];
+function dishCategoryKey(dish) {
+  if (!dish) return '';
+  return String(dish.categoryId ?? dish.category ?? '');
 }
 
-function RelatedFoodCard({
-  full,
-  currency,
-  t,
-  viewLabel,
-  buyNowLabel,
-  addToCartLabel,
-  onSelectDish,
-  onBuyNow,
-  onAddToCart,
-}) {
-  const viewLabelText = viewLabel ?? t('dining.viewDish', 'View');
-  const secondaryLabelText = onAddToCart
-    ? (addToCartLabel ?? t('dining.addToCart', 'Add to Cart'))
-    : (buyNowLabel ?? t('dining.buyNow', 'Buy Now'));
+/**
+ * Same-category dishes only (by default), excluding current dish and unavailable items.
+ * Returns `null` when strict mode finds no same-category peers (hide section).
+ */
+export function getRelatedFoodItems(
+  currentDish,
+  allDishes,
+  { strictCategoryOnly = true, maxItems } = {}
+) {
+  if (!currentDish || !allDishes?.length) return [];
 
-  return (
-    <article
-      className="group flex flex-col bg-surface border border-border rounded-[var(--radius-card)] p-3 sm:p-4 hover:border-gold/30 transition-colors h-full"
-    >
-      <img
-        src={full.image}
-        alt={full.name}
-        className="w-full h-36 rounded-lg object-cover shrink-0"
-        loading="lazy"
-      />
-      <div className="min-w-0 flex-1 flex flex-col pt-3">
-        <p className="text-[10px] uppercase tracking-wider text-gold font-medium truncate">
-          {t(`dining.category.${full.category}`, full.categoryLabel || full.category)}
-        </p>
-        <p className="text-sm font-serif font-bold text-text group-hover:text-primary transition-colors line-clamp-2 mt-0.5">
-          {full.name}
-        </p>
-        <p className="text-xs text-muted font-light line-clamp-2 mt-1 flex-1">
-          {full.description}
-        </p>
-        <p className="text-xs text-primary font-semibold mt-2">
-          {formatCurrency(full.price, currency)}
-        </p>
-        <div className="flex flex-col sm:flex-row gap-2 mt-3 pt-3 border-t border-border">
-          <Button
-            variant="outline"
-            size="sm"
-            type="button"
-            className="flex-1"
-            onClick={() => onSelectDish?.(full.id)}
-          >
-            {viewLabelText}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            type="button"
-            className="flex-1"
-            onClick={() =>
-              onAddToCart ? onAddToCart(full.id) : onBuyNow?.(full.id)
-            }
-          >
-            {secondaryLabelText}
-          </Button>
-        </div>
-      </div>
-    </article>
-  );
+  const currentId = String(currentDish.id);
+  const currentCategory = dishCategoryKey(currentDish);
+
+  const isEligible = (item) =>
+    item.isAvailable !== false && String(item.id) !== currentId;
+
+  const isSameCategory = (item) => dishCategoryKey(item) === currentCategory;
+
+  const sameCategory = allDishes.filter((item) => isEligible(item) && isSameCategory(item));
+
+  if (sameCategory.length === 0) {
+    if (strictCategoryOnly) return null;
+    const other = allDishes.filter((item) => isEligible(item) && !isSameCategory(item));
+    if (other.length === 0) return null;
+    const list = maxItems != null ? other.slice(0, maxItems) : other;
+    return list;
+  }
+
+  let result = sameCategory;
+  if (!strictCategoryOnly) {
+    const other = allDishes.filter((item) => isEligible(item) && !isSameCategory(item));
+    result = [...sameCategory, ...other];
+  }
+
+  if (maxItems != null) {
+    result = result.slice(0, maxItems);
+  }
+
+  return result;
 }
 
 export function FoodRelated({
@@ -94,7 +59,11 @@ export function FoodRelated({
   dishes,
   currency,
   t,
+  language = 'en',
   pageSize = DEFAULT_PAGE_SIZE,
+  maxItems,
+  strictCategoryOnly = true,
+  branchIdForBrowse,
   onSelectDish,
   onBuyNow,
   onAddToCart,
@@ -104,10 +73,15 @@ export function FoodRelated({
 }) {
   const [page, setPage] = useState(1);
 
-  const related = useMemo(
-    () => getRelatedFoodItems(currentDish, dishes),
-    [currentDish, dishes]
-  );
+  const related = useMemo(() => {
+    const items = getRelatedFoodItems(currentDish, dishes, {
+      strictCategoryOnly,
+      maxItems,
+    });
+    return items ?? [];
+  }, [currentDish, dishes, strictCategoryOnly, maxItems]);
+
+  const sameCategoryCount = related.length;
 
   useEffect(() => {
     setPage(1);
@@ -120,63 +94,105 @@ export function FoodRelated({
 
   useEffect(() => {
     if (page > pagination.totalPages) {
-      setPage(pagination.totalPages);
+      setPage(Math.max(1, pagination.totalPages));
     }
   }, [page, pagination.totalPages]);
+
+  const handlePageChange = useCallback((nextPage) => {
+    setPage(nextPage);
+    window.requestAnimationFrame(() => {
+      document.getElementById('food-related-heading')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    });
+  }, []);
+
+  const browseCategoryHref = useMemo(() => {
+    const categoryId = currentDish?.categoryId ?? currentDish?.category;
+    if (categoryId == null || categoryId === '') return null;
+    const params = new URLSearchParams();
+    if (branchIdForBrowse) {
+      params.set('branch_id', String(branchIdForBrowse));
+    }
+    params.set('category', String(categoryId));
+    return `${ROUTES.dining}?${params.toString()}`;
+  }, [currentDish?.categoryId, currentDish?.category, branchIdForBrowse]);
 
   if (!currentDish || related.length === 0) {
     return null;
   }
 
-  const sameCategoryCount = related.filter((item) => item.category === currentDish.category).length;
-  const title =
-    sameCategoryCount > 0
-      ? t('dining.moreFromCategory', 'More from this category')
-      : t('dining.otherDishes', 'You may also like');
-
+  const title = t('dining.moreFromCategory', 'More from this category');
   const visible = pagination.items;
+  const showBrowseLink =
+    Boolean(browseCategoryHref) && sameCategoryCount > visible.length;
+
+  const rangeLabel = t(
+    'dining.relatedShowingRange',
+    'Showing {start}–{end} of {total} related dishes'
+  )
+    .replace('{start}', String(pagination.startIndex))
+    .replace('{end}', String(pagination.endIndex))
+    .replace('{total}', String(pagination.total));
+
+  const showBranchBadge = branchIdForBrowse === 'all';
 
   return (
-    <section className="mt-16 sm:mt-20 border-t border-border pt-12" aria-labelledby="food-related-heading">
+    <section
+      className="mt-16 sm:mt-20 border-t border-border pt-12 scroll-mt-28"
+      aria-labelledby="food-related-heading"
+    >
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
-        <h2 id="food-related-heading" className="text-xl sm:text-2xl font-serif font-bold text-text">
-          {title}
-        </h2>
-        {pagination.total > 0 && (
-          <p className="text-xs text-muted tabular-nums">
-            {`Showing ${pagination.startIndex}–${pagination.endIndex} of ${pagination.total} dishes`}
-          </p>
-        )}
+        <div className="flex flex-col sm:flex-row sm:items-end gap-2 sm:gap-4">
+          <h2 id="food-related-heading" className="text-xl sm:text-2xl font-serif font-bold text-text">
+            {title}
+          </h2>
+          {showBrowseLink ? (
+            <Link
+              to={browseCategoryHref}
+              className="text-xs font-medium text-primary hover:text-gold transition-colors underline-offset-2 hover:underline"
+            >
+              {t('dining.browseCategoryOnMenu', 'Browse all')}
+            </Link>
+          ) : null}
+        </div>
+        {pagination.total > 0 ? (
+          <p className="text-xs text-muted tabular-nums">{rangeLabel}</p>
+        ) : null}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {visible.map((item) => {
-          const full = item.price != null ? item : (getMenuItemById(item.id) ?? item);
-          return (
-            <RelatedFoodCard
-              key={item.id}
-              full={full}
-              currency={currency}
-              t={t}
-              viewLabel={viewLabel}
-              buyNowLabel={buyNowLabel}
-              addToCartLabel={addToCartLabel}
-              onSelectDish={onSelectDish}
-              onBuyNow={onBuyNow}
-              onAddToCart={onAddToCart}
-            />
-          );
-        })}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        {visible.map((item) => (
+          <DishCard
+            key={item.id}
+            dish={item}
+            currency={currency}
+            categoryLabel={item.categoryLabel || item.categoryName}
+            showBranchBadge={showBranchBadge}
+            viewLabel={viewLabel ?? t('dining.viewDish', 'View')}
+            addToCartLabel={addToCartLabel ?? t('dining.addToCart', 'Add to Cart')}
+            buyNowLabel={buyNowLabel ?? t('dining.buyNow', 'Buy Now')}
+            onView={() => onSelectDish?.(item.id)}
+            onAddToCart={() => (onAddToCart ? onAddToCart(item) : onBuyNow?.(item.id))}
+          />
+        ))}
       </div>
 
-      {pagination.showPagination && (
-        <Pagination
-          className="mt-10"
-          page={pagination.page}
-          totalPages={pagination.totalPages}
-          onPageChange={setPage}
-        />
-      )}
+      {pagination.showPagination ? (
+        <div className="mt-10 flex justify-center">
+          <ListPagination
+            className="w-full max-w-3xl"
+            page={pagination.page}
+            totalPages={pagination.totalPages}
+            total={pagination.total}
+            startIndex={pagination.startIndex}
+            endIndex={pagination.endIndex}
+            language={language}
+            onPageChange={handlePageChange}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }

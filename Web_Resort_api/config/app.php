@@ -56,6 +56,9 @@ return [
 
     'frontend_url' => env('FRONTEND_URL', 'http://localhost:5173'),
 
+    // Public guest site used for links inside outbound emails (e.g. "Book Again").
+    'public_site_url' => env('PUBLIC_SITE_URL', 'https://solarawellnessresort.com'),
+
     'guest_web_url' => env('GUEST_WEB_URL', 'http://127.0.0.1:5500/Resort%20Website'),
 
     /*
@@ -69,7 +72,9 @@ return [
     |
     */
 
-    'timezone' => 'UTC',
+    // Storage/serialization default. Business calendar days (check-in "today") use
+    // config('resort.timezone') / RESORT_TIMEZONE (Asia/Phnom_Penh, UTC+7).
+    'timezone' => env('APP_TIMEZONE', 'UTC'),
 
     /*
     |--------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import {
   markCustomerNotificationRead,
 } from '../services/api/notificationsApi.js';
 import { mapServerNotification } from '../util/mapServerNotification.js';
-import { getTranslation } from '../i18n/index.js';
+import { getTranslation, isTranslationVars } from '../i18n/index.js';
 import {
   loginRequest,
   registerRequest,
@@ -27,14 +27,24 @@ import { setAccessToken, clearAccessToken, getAccessToken } from '../store/authS
 import { mapCustomerUser, isCustomerRole } from '../util/mapCustomerUser.js';
 import { setUnauthorizedHandler } from '../services/api/axiosClient.js';
 import { localize } from '../util/localize.js';
+import { formatRooms } from '../util/formatters.js';
 import { loadPreferences, savePreferences } from '../store/preferenceStore.js';
-import { loadBookingDraft, saveBookingDraft } from '../store/bookingStore.js';
+import { loadBookingDraft, saveBookingDraft, createEmptyBookingDraft, clearBookingDraftStorage } from '../store/bookingStore.js';
 import {
   normalizeRoomIds,
   reconcileRoomSelections,
   syncDraftRoomFields,
 } from '../util/roomIds.js';
+import { catalogRoomTypeName } from '../util/mapBooking.js';
 import { normalizeFavorites, toggleFavoriteId } from '../store/favoritesStore.js';
+import { clearDiningOrderHistory } from '../util/diningOrderHistory.js';
+import {
+  clearAllDiningCartSessionKeys,
+  CUSTOMER_SESSION_FLUSH_EVENT,
+} from '../util/diningCartStorage.js';
+import { clearConciergeMessages } from '../components/ai/conciergeSessionStorage.js';
+import { ensurePricingSettings } from '../store/pricingSettings.js';
+import { validateCustomerCoupon as validateCustomerCouponApi } from '../services/api/couponApi.js';
 
 const AppContext = createContext(undefined);
 
@@ -57,6 +67,13 @@ export const AppProvider = ({ children }) => {
   );
 
   const [user, setUser] = useState(null);
+  const [authGate, setAuthGate] = useState({
+    open: false,
+    returnPath: '/',
+    titleKey: 'auth.gateTitle',
+    descKey: 'auth.gateDesc',
+    toastKey: 'auth.signInToContinue',
+  });
   const [authStatus, setAuthStatus] = useState(() =>
     getAccessToken() ? 'loading' : 'unauthenticated'
   );
@@ -81,6 +98,8 @@ export const AppProvider = ({ children }) => {
   // Toasts
   const [toasts, setToasts] = useState([]);
 
+  const [diningPromo, setDiningPromo] = useState(null);
+
   // Apply theme to document
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -99,9 +118,23 @@ export const AppProvider = ({ children }) => {
     savePrefs({ lang: language });
   }, [language]);
 
+  useEffect(() => {
+    ensurePricingSettings().catch(() => {});
+  }, []);
+
   const t = useCallback(
-    (path, fallback = '') => {
-      return getTranslation(language, path, fallback);
+    (path, fallbackOrVars = '', maybeVars) => {
+      let fallback = '';
+      let vars;
+      if (isTranslationVars(fallbackOrVars) && maybeVars === undefined) {
+        vars = fallbackOrVars;
+      } else if (typeof fallbackOrVars === 'string') {
+        fallback = fallbackOrVars;
+        vars = isTranslationVars(maybeVars) ? maybeVars : undefined;
+      } else {
+        fallback = '';
+      }
+      return getTranslation(language, path, fallback, vars);
     },
     [language]
   );
@@ -236,6 +269,17 @@ export const AppProvider = ({ children }) => {
     clearAccessToken();
     setAuthStatus('unauthenticated');
     resetCustomerState();
+
+    clearAllDiningCartSessionKeys();
+    clearDiningOrderHistory();
+    clearBookingDraftStorage();
+    clearConciergeMessages();
+    setBookingDraft(createEmptyBookingDraft());
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CUSTOMER_SESSION_FLUSH_EVENT));
+    }
+
     try {
       localStorage.removeItem('solara_user');
     } catch {
@@ -387,7 +431,16 @@ export const AppProvider = ({ children }) => {
       }
       return await completeAuthResponse(data);
     } catch (error) {
-      return { ok: false, error: getApiErrorMessage(error) };
+      const data = error?.response?.data;
+      if (error?.response?.status === 403 && data?.requires_verification === true) {
+        return {
+          ok: false,
+          requiresVerification: true,
+          email: data.email ?? email,
+          error: getApiErrorMessage(error, t),
+        };
+      }
+      return { ok: false, error: getApiErrorMessage(error, t) };
     }
   };
 
@@ -409,14 +462,21 @@ export const AppProvider = ({ children }) => {
 
   const registerAccount = async ({ name, email, phone, password, password_confirmation }) => {
     try {
-      await registerRequest({
+      const data = await registerRequest({
         name,
         email,
         phone: phone || undefined,
         password,
         password_confirmation,
       });
-      return { ok: true, registered: true, email };
+      if (data?.requires_verification) {
+        return {
+          ok: true,
+          requiresVerification: true,
+          email: data.email ?? email,
+        };
+      }
+      return { ok: true, registered: true, email: data?.email ?? email };
     } catch (error) {
       return {
         ok: false,
@@ -558,8 +618,18 @@ export const AppProvider = ({ children }) => {
     setUser(nextUser);
   };
 
-  const updateBookingDraft = (updates) => {
+  // Stable identity (only uses the state setter + pure helpers) so effects can depend on it
+  // without re-running every render.
+  const updateBookingDraft = useCallback((updates) => {
     setBookingDraft((prev) => {
+      const unchanged =
+        updates &&
+        typeof updates === 'object' &&
+        Object.entries(updates).every(([key, value]) => prev[key] === value);
+      if (unchanged) {
+        return prev;
+      }
+
       let next = syncDraftRoomFields({ ...prev, ...updates });
       const roomIds = normalizeRoomIds(next);
       const selections = Array.isArray(next.roomSelections) ? next.roomSelections : [];
@@ -575,7 +645,7 @@ export const AppProvider = ({ children }) => {
       saveBookingDraft(next);
       return next;
     });
-  };
+  }, []);
 
   const setRoomForBooking = (resort, room, { append = false, draftUpdates } = {}) => {
     setBookingDraft((prev) => {
@@ -589,6 +659,12 @@ export const AppProvider = ({ children }) => {
         name: room.name,
         image: room.featuredImage,
         resortName: room.resortName,
+        branchName:
+          room.branchName ||
+          (resort.catalogKind === 'branch' ? resort.name : '') ||
+          room.raw?.branch?.name ||
+          '',
+        type: catalogRoomTypeName(room),
       };
 
       if (append && roomIdNum > 0 && !roomIds.includes(roomIdNum)) {
@@ -601,13 +677,16 @@ export const AppProvider = ({ children }) => {
 
       const displayName =
         roomSelections.length > 1
-          ? `${roomSelections.length} ${roomSelections.length === 1 ? 'room' : 'rooms'}`
+          ? formatRooms(roomSelections.length, language)
           : roomSelections[0]?.name || room.name;
 
       const branchIdFromResort =
         resort.catalogKind === 'branch' ? resort.id : (room.branchId ?? base.branchId);
       const branchNameFromResort =
-        resort.catalogKind === 'branch' ? resort.name : base.branchName || '';
+        room.branchName ||
+        (resort.catalogKind === 'branch' ? resort.name : '') ||
+        base.branchName ||
+        '';
       const roomTypeId =
         room.roomTypeId != null && Number(room.roomTypeId) > 0
           ? Number(room.roomTypeId)
@@ -633,21 +712,115 @@ export const AppProvider = ({ children }) => {
   const addRoomToStay = (resort, room, options) =>
     setRoomForBooking(resort, room, { append: true, ...options });
 
-  const removeRoomFromStay = (targetRoomId) => {
-    const id = Number(targetRoomId);
+  const replaceRoomInStay = (targetRoomId, resort, room, { draftUpdates } = {}) => {
+    const replaceId = Number(targetRoomId);
+    const newRoomId = Number(room?.id);
+    if (!replaceId || !newRoomId) return false;
+
     setBookingDraft((prev) => {
-      const roomIds = normalizeRoomIds(prev).filter((rid) => rid !== id);
-      const roomSelections = (prev.roomSelections || []).filter((r) => Number(r.id) !== id);
+      const base = draftUpdates ? { ...prev, ...draftUpdates } : prev;
+      let roomIds = normalizeRoomIds(base);
+      if (!roomIds.includes(replaceId)) return prev;
+
+      if (roomIds.includes(newRoomId) && newRoomId !== replaceId) {
+        return prev;
+      }
+
+      roomIds = roomIds.map((id) => (id === replaceId ? newRoomId : id));
+      const existing = Array.isArray(base.roomSelections) ? base.roomSelections : [];
+      const selectionEntry = {
+        id: room.id,
+        name: room.name,
+        image: room.featuredImage,
+        resortName: room.resortName,
+        branchName:
+          room.branchName ||
+          (resort.catalogKind === 'branch' ? resort.name : '') ||
+          room.raw?.branch?.name ||
+          '',
+        type: catalogRoomTypeName(room),
+      };
+
+      const roomSelections = roomIds.map((id) => {
+        if (id === newRoomId) return selectionEntry;
+        const row = existing.find((r) => Number(r.id) === id);
+        return row || { id, name: '', image: '', resortName: '', type: '' };
+      });
+
+      const displayName =
+        roomSelections.length > 1
+          ? formatRooms(roomSelections.length, language)
+          : roomSelections[0]?.name || room.name;
+
+      const branchIdFromResort =
+        resort.catalogKind === 'branch' ? resort.id : (room.branchId ?? base.branchId);
+      const branchNameFromResort =
+        room.branchName ||
+        (resort.catalogKind === 'branch' ? resort.name : '') ||
+        base.branchName ||
+        '';
+
       const nextDraft = syncDraftRoomFields({
-        ...prev,
+        ...base,
+        resortId: resort.resortId ?? resort.id ?? room.resortId,
+        branchId: branchIdFromResort != null ? Number(branchIdFromResort) : base.branchId,
+        branchName: base.branchName || branchNameFromResort || '',
+        roomTypeId:
+          room.roomTypeId != null && Number(room.roomTypeId) > 0
+            ? Number(room.roomTypeId)
+            : base.roomTypeId ?? null,
+        resortName: resort.catalogKind === 'branch' ? resort.name : resort.name,
         roomIds,
         roomSelections,
-        roomName:
-          roomSelections.length > 1
-            ? `${roomSelections.length} rooms`
-            : roomSelections[0]?.name || '',
-        roomImage: roomSelections[0]?.image || '',
+        roomName: displayName,
+        roomImage: roomSelections[0]?.image || room.featuredImage,
       });
+      saveBookingDraft(nextDraft);
+      return nextDraft;
+    });
+    return true;
+  };
+
+  const clearBookingDraft = useCallback(() => {
+    clearBookingDraftStorage();
+    setBookingDraft(createEmptyBookingDraft());
+  }, []);
+
+  const removeRoomFromStay = (targetRoomId) => {
+    setBookingDraft((prev) => {
+      const currentIds = normalizeRoomIds(prev);
+      const nextIds = currentIds.filter((rid) => String(rid) !== String(targetRoomId));
+      const nextSelections = (prev.roomSelections || []).filter(
+        (sel) => String(sel.roomId || sel.id) !== String(targetRoomId)
+      );
+
+      if (nextIds.length === 0) {
+        const clearedDraft = syncDraftRoomFields(
+          { ...prev, roomTypeId: null },
+          [],
+          []
+        );
+        saveBookingDraft(clearedDraft);
+        return clearedDraft;
+      }
+
+      const nextDraft = syncDraftRoomFields(prev, nextIds, nextSelections);
+      const withLabels = {
+        ...nextDraft,
+        roomName:
+          nextSelections.length > 1
+            ? formatRooms(nextSelections.length, language)
+            : nextSelections[0]?.name || '',
+        roomImage: nextSelections[0]?.image || '',
+      };
+      saveBookingDraft(withLabels);
+      return withLabels;
+    });
+  };
+
+  const clearAllRoomsFromStay = () => {
+    setBookingDraft((prev) => {
+      const nextDraft = syncDraftRoomFields({ ...prev, roomTypeId: null }, [], []);
       saveBookingDraft(nextDraft);
       return nextDraft;
     });
@@ -679,6 +852,14 @@ export const AppProvider = ({ children }) => {
     try {
       await updateBookingRequest(apiId, { status: 'cancelled' });
       if (gen !== sessionGenRef.current) return { ok: false };
+
+      if (
+        String(bookingDraft?.bookingId) === String(apiId) ||
+        String(bookingDraft?.id) === String(apiId)
+      ) {
+        clearBookingDraft();
+      }
+
       addToast(`Reservation #${match?.id ?? id} has been cancelled`, 'info');
       await refreshMyBookings();
       return { ok: true };
@@ -700,12 +881,12 @@ export const AppProvider = ({ children }) => {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const addToast = (message, type = 'info') => {
+  const addToast = (message, type = 'info', duration = 4000) => {
     const id = `toast-${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       removeToast(id);
-    }, 4000);
+    }, duration);
   };
 
   useEffect(() => {
@@ -815,6 +996,49 @@ export const AppProvider = ({ children }) => {
     [persistFavoritesToServer, t]
   );
 
+  const closeCustomerAuthGate = useCallback(() => {
+    setAuthGate((prev) => ({ ...prev, open: false }));
+  }, []);
+
+  const openCustomerAuthGate = useCallback(
+    (options = {}) => {
+      const returnPath =
+        options.returnPath ||
+        (typeof window !== 'undefined'
+          ? `${window.location.pathname}${window.location.search}${window.location.hash}`
+          : '/');
+      const titleKey = options.titleKey ?? 'auth.gateTitle';
+      const descKey = options.descKey ?? 'auth.gateDesc';
+      const toastKey = options.toastKey ?? 'auth.signInToContinue';
+      setAuthGate({
+        open: true,
+        returnPath,
+        titleKey,
+        descKey,
+        toastKey,
+      });
+      addToast(
+        t(toastKey, 'Please sign in or register to continue.'),
+        'info'
+      );
+    },
+    [addToast, t]
+  );
+
+  const ensureCustomerAuthenticated = useCallback(
+    (options = {}) => {
+      if (authStatus === 'loading') return false;
+      if (user) return true;
+      openCustomerAuthGate(options);
+      return false;
+    },
+    [user, authStatus, openCustomerAuthGate]
+  );
+
+  const validateCustomerCoupon = useCallback(async (payload) => {
+    return validateCustomerCouponApi(payload);
+  }, []);
+
   return (
     <AppContext.Provider
       value={{
@@ -844,7 +1068,10 @@ export const AppProvider = ({ children }) => {
         updateBookingDraft,
         setRoomForBooking,
         addRoomToStay,
+        replaceRoomInStay,
         removeRoomFromStay,
+        clearAllRoomsFromStay,
+        clearBookingDraft,
         bookings,
         bookingsLoading,
         bookingsError,
@@ -864,6 +1091,13 @@ export const AppProvider = ({ children }) => {
         toggleFavoriteResort,
         toggleFavoriteRoom,
         toggleFavoriteDish,
+        openCustomerAuthGate,
+        closeCustomerAuthGate,
+        ensureCustomerAuthenticated,
+        validateCustomerCoupon,
+        diningPromo,
+        setDiningPromo,
+        authGate,
       }}
     >
       {children}

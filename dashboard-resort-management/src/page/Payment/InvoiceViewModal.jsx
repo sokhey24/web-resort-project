@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Spin, message } from "antd";
 import { MdClose, MdPrint, MdVisibility } from "react-icons/md";
-import { request } from "../../util/request";
+import { downloadFile, request } from "../../util/request";
 import { buildInvoiceDocument } from "./invoiceDocumentHelpers";
 import ResortInvoiceReceipt from "./ResortInvoiceReceipt";
 import PrintPortal from "./PrintPortal";
@@ -11,6 +11,7 @@ export default function InvoiceViewModal({ invoiceId, open, onClose, dark, autoP
   const [doc, setDoc] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showPrint, setShowPrint] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
     if (!open || !invoiceId) return;
@@ -47,6 +48,28 @@ export default function InvoiceViewModal({ invoiceId, open, onClose, dark, autoP
   };
 
   const shell = dark ? "bg-gray-800 border border-gray-700" : "bg-white";
+  const downloadOfficialPdf = async () => {
+    if (!invoiceId) return;
+    try {
+      setDownloadingPdf(true);
+      const blob = await downloadFile(`admin/invoices/${invoiceId}/pdf`);
+      const url = window.URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", `${doc?.invoice_number || "invoice"}.pdf`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.warn("Server PDF not available:", err);
+      message.warning(err?.message ?? "Official PDF unavailable — use Print for a local copy.");
+      print();
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const titleCls = dark ? "text-gray-100" : "text-[#102A43]";
 
   return (
@@ -82,6 +105,14 @@ export default function InvoiceViewModal({ invoiceId, open, onClose, dark, autoP
 
           <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-gray-200/20">
             <Button onClick={onClose}>Close</Button>
+            <Button
+              onClick={downloadOfficialPdf}
+              disabled={!doc || loading}
+              loading={downloadingPdf}
+              title="Download official server PDF"
+            >
+              PDF
+            </Button>
             <Button
               onClick={print}
               disabled={!doc || loading}

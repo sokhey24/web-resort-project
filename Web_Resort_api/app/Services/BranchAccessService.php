@@ -4,34 +4,44 @@ namespace App\Services;
 
 use App\Models\Branch;
 use App\Models\User;
+use App\Scopes\BranchScope;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * Enterprise Branch-level data visibility & security service.
  * Enforces single-brand multi-branch data isolation:
- * - Super-admins and corporate users with global analytics permissions see all branches.
- * - Operational staff are strictly scoped to their assigned branches in `user_branch`.
+ * - Super admins and platform admins with no `user_branch` row see all branches.
+ * - Branch admins (`admin` role + primary branch) have full permissions but data is scoped to that branch only.
+ * - Operational staff are scoped to assigned branches in `user_branch`.
  */
 class BranchAccessService
 {
     /**
-     * Determine if the user bypasses branch-level scoping.
-     * Returns true for Super Admins or roles with global view privileges.
+     * Global operators may view all branches and optionally narrow with ?branch_id=.
+     * Super admins and unassigned platform admins qualify; branch-assigned admins do not.
      */
-    public function bypassesBranchScope(?User $user): bool
+    public function hasGlobalBranchAccess(?User $user): bool
     {
-        if (! $user) {
+        if ($user === null) {
             return false;
         }
 
-        if ($user->isAdmin()) {
+        if ($user->isSuperAdmin()) {
             return true;
         }
 
-        return $user->hasPermission('admin.dashboard.view')
-            || $user->hasPermission('admin.reports.view')
-            || $user->hasPermission('admin.resorts.view');
+        if ($user->isAdmin() && $this->assignedBranchIds($user) === []) {
+            return true;
+        }
+
+        return false;
+    }
+
+    public function bypassesBranchScope(?User $user): bool
+    {
+        return $this->hasGlobalBranchAccess($user);
     }
 
     /**
@@ -78,6 +88,10 @@ class BranchAccessService
         string $column = 'branch_id',
         ?int $filterBranchId = null
     ): void {
+        if (! str_contains($column, '.')) {
+            $column = $query->getModel()->getTable().'.'.$column;
+        }
+
         $filterId = $filterBranchId ? (int) $filterBranchId : null;
 
         // Website guests are scoped by user_id on bookings; branch staff assignments do not apply.
@@ -144,6 +158,72 @@ class BranchAccessService
     }
 
     /**
+     * User directory is stricter than operational data: only true admins see every
+     * employee. Branch managers remain limited to staff assigned to their branches
+     * even if they hold global report/dashboard permissions.
+     */
+    public function applyUserDirectoryScope(Builder $query, ?User $user): void
+    {
+        if (! $user || $user->isGuestAccount()) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        if ($this->hasGlobalBranchAccess($user)) {
+            return;
+        }
+
+        $assigned = $this->assignedBranchIds($user);
+        if ($assigned === []) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereHas('branches', fn (Builder $b) => $b->whereIn('branches.id', $assigned));
+    }
+
+    /**
+     * Operational staff may only assign users to a branch they themselves belong to.
+     */
+    public function assertCanAssignBranch(?User $user, int $branchId): void
+    {
+        if ($this->hasGlobalBranchAccess($user)) {
+            return;
+        }
+
+        $assigned = $this->assignedBranchIds($user);
+        if ($assigned === [] || ! in_array($branchId, $assigned, true)) {
+            abort(403, 'Forbidden: You do not have permission to assign users to this branch.');
+        }
+    }
+
+    /**
+     * Prevent Branch A managers from viewing or mutating Branch B employees.
+     */
+    public function assertUserManageable(?User $actor, User $subject): void
+    {
+        if ($this->hasGlobalBranchAccess($actor)) {
+            return;
+        }
+
+        if (! $actor || $actor->isGuestAccount()) {
+            abort(403, 'You cannot manage users for this branch.');
+        }
+
+        $assigned = $this->assignedBranchIds($actor);
+        $subjectBranchIds = $subject->branches()
+            ->pluck('branches.id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        if ($assigned === [] || $subjectBranchIds === [] || array_intersect($assigned, $subjectBranchIds) === []) {
+            abort(403, 'You cannot manage users for this branch.');
+        }
+    }
+
+    /**
      * Restrict bookings to allowed / filtered branches.
      */
     public function applyBookingBranchScope(Builder $query, ?User $user, mixed $filterBranchId = null): void
@@ -156,7 +236,7 @@ class BranchAccessService
         $table = $query->getModel()->getTable();
 
         if (Schema::hasColumn($table, 'branch_id')) {
-            $this->applyBranchScope($query, $user, 'branch_id', $filterId);
+            $this->applyBranchScope($query, $user, "{$table}.branch_id", $filterId);
 
             return;
         }
@@ -187,13 +267,55 @@ class BranchAccessService
     /**
      * Restrict food orders to allowed / filtered branches.
      */
+    /**
+     * Bulk writes: every ID must exist, share one branch, and that branch must be
+     * authorized. A single foreign ID aborts the whole request.
+     *
+     * @param  class-string<Model>  $modelClass
+     * @param  array<int, mixed>  $ids
+     */
+    public function assertBulkIdsBelongToAuthorizedBranches(
+        string $modelClass,
+        array $ids,
+        ?User $user,
+        string $column = 'branch_id'
+    ): void {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if ($ids === []) {
+            abort(403, 'Unauthorized: Cross-branch bulk operation detected.');
+        }
+
+        /** @var Model $model */
+        $model = new $modelClass;
+        $rows = $modelClass::query()
+            ->withoutGlobalScope(BranchScope::class)
+            ->whereIn($model->getKeyName(), $ids)
+            ->get([$model->getKeyName(), $column]);
+
+        if ($rows->count() !== count($ids)) {
+            abort(403, 'Unauthorized: Cross-branch bulk operation detected.');
+        }
+
+        $branchIds = $rows
+            ->pluck($column)
+            ->map(fn ($id) => $id === null || $id === '' ? null : (int) $id)
+            ->unique()
+            ->values();
+
+        if ($branchIds->count() !== 1 || $branchIds->first() === null) {
+            abort(403, 'Unauthorized: Cross-branch bulk operation detected.');
+        }
+
+        $this->assertBranchAccessible($user, (int) $branchIds->first());
+    }
+
     public function applyFoodOrderBranchScope(Builder $query, ?User $user, mixed $filterBranchId = null): void
     {
         $filterId = $filterBranchId ? (int) $filterBranchId : null;
         $table = $query->getModel()->getTable();
 
         if (Schema::hasColumn($table, 'branch_id')) {
-            $this->applyBranchScope($query, $user, 'branch_id', $filterId);
+            $this->applyBranchScope($query, $user, "{$table}.branch_id", $filterId);
 
             return;
         }

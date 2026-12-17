@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Support\MediaDisk;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -19,10 +20,18 @@ class ReviewResource extends JsonResource
             return false;
         }
 
+        if (! $request->isMethod('GET')) {
+            return false;
+        }
+
         $path = trim($request->path(), '/');
 
-        return $request->isMethod('GET')
-            && $path === 'api/customer/reviews';
+        if ($path === 'api/customer/reviews') {
+            return true;
+        }
+
+        // Future nested public listings must apply the same PII stripping as the flat index.
+        return (bool) preg_match('#^api/customer/(?:branches|rooms)/\d+/reviews$#', $path);
     }
 
     protected function formatRoomPayload($room, bool $publicList): array
@@ -63,9 +72,7 @@ class ReviewResource extends JsonResource
                 $payload = [
                     'name' => $this->user?->name,
                     'profile_image' => $this->user?->profile_image,
-                    'profile_image_url' => $this->user?->profile_image
-                        ? asset('storage/'.$this->user->profile_image)
-                        : null,
+                    'profile_image_url' => MediaDisk::url($this->user?->profile_image),
                 ];
                 if (! $publicList) {
                     $payload['id'] = $this->user?->id;

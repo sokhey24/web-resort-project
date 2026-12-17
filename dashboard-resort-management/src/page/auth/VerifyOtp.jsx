@@ -3,7 +3,8 @@ import { Button } from "antd";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { ExclamationCircleOutlined, ArrowLeftOutlined } from "@ant-design/icons";
 import { request } from "../../util/request";
-import logoResort from "../../assets/image/LogoResort.jpg";
+import { useBrandingStore } from "../../store/useBrandingStore";
+import ResortLogo from "../../components/brand/ResortLogo";
 import bgLogin from "../../assets/image/Background_loginPage.webp";
 
 const OTP_LENGTH = 6;
@@ -13,6 +14,8 @@ export default function VerifyOtp() {
   const location  = useLocation();
   const navigate  = useNavigate();
   const email     = location.state?.email ?? "";
+  const logoUrl = useBrandingStore((s) => s.logoUrl);
+  const refreshBranding = useBrandingStore((s) => s.refreshBranding);
 
   const [digits,    setDigits]    = useState(Array(OTP_LENGTH).fill(""));
   const [loading,   setLoading]   = useState(false);
@@ -22,6 +25,10 @@ export default function VerifyOtp() {
   const [countdown, setCountdown] = useState(EXPIRY_SECONDS);
   const [resendCooldown, setResendCooldown] = useState(0);
   const inputRefs = useRef([]);
+
+  useEffect(() => {
+    refreshBranding();
+  }, [refreshBranding]);
 
   // Redirect if no email in state
   useEffect(() => {
@@ -108,7 +115,7 @@ export default function VerifyOtp() {
 
       <div className="w-full max-w-[420px] bg-white rounded-xl shadow-2xl p-10 relative z-10">
         <div className="text-center mb-8">
-          <img src={logoResort} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
+          <ResortLogo src={logoUrl} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
           <h2 className="text-2xl font-bold text-[#102A43] mt-2 mb-1">Verify Your Email</h2>
           <p className="text-[#829AB1] text-sm">
             Enter the 6-digit code sent to<br />

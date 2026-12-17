@@ -37,7 +37,20 @@ function branchHaystack(branch) {
     .toLowerCase();
 }
 
+function sanctuaryTypeFromRegionGroup(group) {
+  const key = String(group || '').trim().toLowerCase();
+  if (key === 'coastal') return 'island-beach';
+  if (key === 'highland') return 'eco-wellness';
+  if (key === 'cultural' || key === 'riverside') return 'riverside-heritage';
+  return '';
+}
+
 export function getBranchSanctuaryType(branch) {
+  const fromGroup = sanctuaryTypeFromRegionGroup(
+    branch?.regionGroup ?? branch?.raw?.region_group
+  );
+  if (fromGroup) return fromGroup;
+
   const text = branchHaystack(branch);
   if (/rong|sihanouk|island|beach|coast|shore|\bkep\b/.test(text)) {
     return 'island-beach';
@@ -61,10 +74,25 @@ export function branchMatchesSanctuaryType(branch, typeId) {
   return getBranchSanctuaryType(branch) === typeId;
 }
 
+export function normalizeSanctuaryTypeParam(raw) {
+  if (!raw) return '';
+  const key = String(raw).trim().toLowerCase();
+  const aliases = {
+    island: 'island-beach',
+    eco: 'eco-wellness',
+    wellness: 'eco-wellness',
+    riverside: 'riverside-heritage',
+    heritage: 'riverside-heritage',
+  };
+  return aliases[key] || key;
+}
+
 export function resolveActiveSanctuaryType(criteria) {
-  if (criteria?.region) return criteria.region;
-  if (criteria?.destination) {
-    return sanctuaryTypeFromDestination(criteria.destination);
+  if (criteria?.sanctuaryType) {
+    return normalizeSanctuaryTypeParam(criteria.sanctuaryType);
+  }
+  if (criteria?.region) {
+    return normalizeSanctuaryTypeParam(criteria.region);
   }
   return '';
 }
@@ -73,14 +101,9 @@ export function isSanctuaryTypePillActive(pillId, criteria) {
   if (criteria?.branchId) {
     return pillId === '';
   }
+  const activeType = resolveActiveSanctuaryType(criteria);
   if (pillId === '') {
-    return !criteria?.region && !criteria?.destination;
+    return !activeType;
   }
-  if (criteria?.region) {
-    return criteria.region === pillId;
-  }
-  if (criteria?.destination) {
-    return sanctuaryTypeFromDestination(criteria.destination) === pillId;
-  }
-  return false;
+  return activeType === pillId;
 }

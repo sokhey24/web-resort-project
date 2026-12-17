@@ -10,11 +10,12 @@ import { BRANCH_LIST_CARD_IMAGE_CLASS } from '../../constants/branchCardLayout.j
 
 function branchDetailPath(branch) {
   const slug = branch?.slug ?? branch?.id;
-  return slug ? `/branches/${slug}` : '/branches';
+  return slug ? `/facilities/${slug}` : '/facilities';
 }
 
 /** @param {'default' | 'list'} variant — `list` = larger Our Resorts grid (see branchCardLayout.js). */
-export const BranchCard = ({ branch, featured = false, variant = 'default' }) => {
+export const BranchCard = ({ branch, featured = false, variant = 'default', index = 0 }) => {
+  const prioritizeImage = index < 4;
   const isList = variant === 'list' && !featured;
   const navigate = useNavigate();
   const { currency, t, localize, language } = useApp();
@@ -40,7 +41,7 @@ export const BranchCard = ({ branch, featured = false, variant = 'default' }) =>
 
   const specialOfferLabel =
     displayDiscountPercent > 0
-      ? t('branches.specialOfferUpTo', 'Special Offer · Up to {percent}% OFF').replace(
+      ? t('branches.specialOfferUpTo', 'Special Offer · Save up to {percent}%').replace(
           '{percent}',
           String(displayDiscountPercent)
         )
@@ -75,10 +76,17 @@ export const BranchCard = ({ branch, featured = false, variant = 'default' }) =>
       >
         {item.featuredImage ? (
           <img
+            key={`${item.id}-${item.featuredImage}`}
             src={item.featuredImage}
             alt={item.name}
-            className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 ease-out"
-            loading="lazy"
+            loading={prioritizeImage ? 'eager' : 'lazy'}
+            fetchPriority={prioritizeImage ? 'high' : 'auto'}
+            decoding="async"
+            className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500 ease-out"
+            onError={(e) => {
+              e.currentTarget.onerror = null;
+              e.currentTarget.src = '/images/placeholders/sanctuary-default.jpg';
+            }}
           />
         ) : (
           <div className="w-full h-full min-h-[10rem] flex items-center justify-center text-[11px] text-muted px-4 text-center">

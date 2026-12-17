@@ -8,7 +8,7 @@ use App\Models\Resort;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use App\Services\ResortService;
-use Illuminate\Support\Facades\Storage;
+use App\Support\MediaDisk;
 
 class ResortController extends Controller
 {
@@ -33,9 +33,9 @@ class ResortController extends Controller
     {
         $payload = $resort->load(['branches', 'facilities']);
         $data = $payload->toArray();
-        $data['logo_url'] = $resort->logo ? Storage::disk('public')->url($resort->logo) : null;
+        $data['logo_url'] = $resort->logo ? MediaDisk::url($resort->logo) : null;
         $data['cover_image_url'] = $resort->cover_image
-            ? Storage::disk('public')->url($resort->cover_image)
+            ? MediaDisk::url($resort->cover_image)
             : null;
 
         return response()->json(['data' => $data]);
@@ -128,9 +128,9 @@ class ResortController extends Controller
 
         $fresh = $this->service->update($resort, $data);
         $result = $fresh->toArray();
-        $result['logo_url'] = $fresh->logo ? Storage::disk('public')->url($fresh->logo) : null;
+        $result['logo_url'] = $fresh->logo ? MediaDisk::url($fresh->logo) : null;
         $result['cover_image_url'] = $fresh->cover_image
-            ? Storage::disk('public')->url($fresh->cover_image)
+            ? MediaDisk::url($fresh->cover_image)
             : null;
 
         return response()->json([

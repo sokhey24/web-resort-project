@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import { MdSearch, MdOutlineBeachAccess } from "react-icons/md";
+import { Link } from "react-router-dom";
+import { MdSearch, MdOutlineBeachAccess, MdEdit } from "react-icons/md";
 import { request } from "../../util/request";
 import { useDarkMode } from "../../util/DarkModeContext";
+import usePermission from "../../util/usePermission";
 import { PriceWithDiscount } from "../Room/RoomPrice";
 import { formatPercent } from "../Room/roomHelpers";
+
+const BRAND_EDIT_PATH = "/manager/resort?tab=brand";
+
+function brandLogoUrl(record) {
+  const url = record?.logo_url;
+  return typeof url === "string" && url.trim() ? url.trim() : null;
+}
 
 const PAGE_SIZE = 8;
 
@@ -24,6 +33,9 @@ function BadgeStatus({ status, dark }) {
 
 export default function ResortInfo() {
   const dark = useDarkMode();
+  const { canAny, isAdmin } = usePermission();
+  const canEditBrand =
+    isAdmin || canAny("admin.resorts.update", "resort.dashboard.manage");
   const [resorts,  setResorts]  = useState([]);
   const [loading,  setLoading]  = useState(true);
   const [search,   setSearch]   = useState("");
@@ -76,6 +88,11 @@ export default function ResortInfo() {
   const pageBtn   = dark
     ? "px-3 py-1.5 rounded-[8px] border border-gray-600 text-xs font-semibold hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-gray-300"
     : "px-3 py-1.5 rounded-[8px] border border-[#D9E2EC] text-xs font-semibold text-[#486581] hover:bg-[#F5F8FC] disabled:opacity-40 disabled:cursor-not-allowed";
+  const primaryCta =
+    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-sm font-semibold bg-[#FF6B00] text-white hover:bg-[#e05e00] transition-colors whitespace-nowrap shadow-sm";
+  const actionBtn = `inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap ${
+    dark ? "bg-blue-900/40 text-blue-400 hover:bg-blue-900/70" : "bg-[#FFF3E8] text-[#FF6B00] hover:bg-orange-100"
+  }`;
 
   return (
     <div className={`min-h-full rounded-xl p-4 transition-colors duration-200 ${dark ? "bg-gray-900" : "bg-[#F5F8FC]"}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
@@ -106,6 +123,12 @@ export default function ResortInfo() {
               <input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
                 placeholder="Search…" className={searchCls} />
             </div>
+            {canEditBrand && (
+              <Link to={BRAND_EDIT_PATH} className={primaryCta}>
+                <MdEdit size={16} aria-hidden />
+                Edit Brand Profile
+              </Link>
+            )}
           </div>
         </div>
 
@@ -123,21 +146,34 @@ export default function ResortInfo() {
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Discount</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>From / night</th>
                 <th className={`px-6 py-3 text-left text-xs font-medium uppercase tracking-wider ${thText}`}>Status</th>
+                {canEditBrand && (
+                  <th className={`px-4 py-3 text-center text-xs font-medium uppercase tracking-wider w-[1%] ${thText}`}>Action</th>
+                )}
               </tr>
             </thead>
             <tbody className={`${tbody} divide-y`}>
               {loading ? (
-                <tr><td colSpan={9} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
+                <tr><td colSpan={canEditBrand ? 10 : 9} className={`py-16 text-center text-sm ${subText}`}>Loading…</td></tr>
               ) : pageItems.length === 0 ? (
-                <tr><td colSpan={9} className={`py-16 text-center text-sm ${subText}`}>Brand profile is not configured yet.</td></tr>
-              ) : pageItems.map((resort, idx) => (
+                <tr><td colSpan={canEditBrand ? 10 : 9} className={`py-16 text-center text-sm ${subText}`}>Brand profile is not configured yet.</td></tr>
+              ) : pageItems.map((resort, idx) => {
+                const logoUrl = brandLogoUrl(resort);
+                return (
                 <tr key={resort.id} className={`transition-colors ${rowHover}`}>
                   <td className={`px-4 py-4 text-sm font-medium ${cellMuted}`}>{(page - 1) * PAGE_SIZE + idx + 1}</td>
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
-                      <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-sm shrink-0 ${dark ? "bg-[#1a3a5c]" : "bg-[#FF6B00]"}`}>
-                        <MdOutlineBeachAccess size={14} />
-                      </div>
+                      {logoUrl ? (
+                        <img
+                          src={logoUrl}
+                          alt=""
+                          className="w-10 h-10 rounded-lg object-cover border border-border/50 shadow-sm shrink-0"
+                        />
+                      ) : (
+                        <div className={`w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm shrink-0 ${dark ? "bg-[#1a3a5c]" : "bg-[#FF6B00]"}`}>
+                          <MdOutlineBeachAccess size={14} />
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <p className={`text-sm font-medium truncate ${titleCls}`}>{resort.name}</p>
                         <p className={`text-xs truncate ${subText}`}>{resort.email || "—"}</p>
@@ -174,8 +210,19 @@ export default function ResortInfo() {
                     )}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap"><BadgeStatus status={resort.status} dark={dark} /></td>
+                  {canEditBrand && (
+                    <td className="px-4 py-4 whitespace-nowrap">
+                      <div className="flex items-center justify-center">
+                        <Link to={BRAND_EDIT_PATH} className={actionBtn} title="Edit Brand Profile">
+                          <MdEdit size={14} aria-hidden />
+                          Edit
+                        </Link>
+                      </div>
+                    </td>
+                  )}
                 </tr>
-              ))}
+              );
+              })}
             </tbody>
           </table>
         </div>

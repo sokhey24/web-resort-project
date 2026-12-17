@@ -2,7 +2,10 @@
  * Resort invoice / receipt — English, screen + print.
  */
 import { docVal, fmtAmt, guestCountLabel, titleCaseStatus } from "./invoiceDocumentHelpers";
-import defaultLogo from "../../assets/image/LogoResort.jpg";
+import {
+  FALLBACK_RESORT_NAME,
+  useBrandingStore,
+} from "../../store/useBrandingStore";
 
 const NAVY = "#0b1a2e";
 const GOLD = "#c9a227";
@@ -90,6 +93,9 @@ function statusColor(status) {
 }
 
 export default function ResortInvoiceReceipt({ doc }) {
+  const brandingName = useBrandingStore((s) => s.resortName);
+  const brandingLogo = useBrandingStore((s) => s.logoUrl);
+
   if (!doc) return null;
 
   const inv = doc.invoice ?? {};
@@ -101,7 +107,7 @@ export default function ResortInvoiceReceipt({ doc }) {
   const payments = doc.payments ?? [];
   const lastPay = payments.length ? payments[payments.length - 1] : null;
 
-  const brand = docVal(resort.name, "Resort").toUpperCase();
+  const brand = docVal(resort.name, brandingName || FALLBACK_RESORT_NAME).toUpperCase();
   const total = fmtAmt(bd.total);
   const status = inv.status ?? (Number(bd.balance ?? 0) <= 0.009 ? "paid" : "pending");
   const paidBefore = Math.max(0, Number(bd.paid ?? 0) - Number(lastPay?.amount ?? 0));
@@ -115,7 +121,7 @@ export default function ResortInvoiceReceipt({ doc }) {
     ? docVal(lastPay.payment_method ?? lastPay.method, "—")
     : "—";
 
-  const logoSrc = doc.logoUrl || resort.logo_url || defaultLogo;
+  const logoSrc = doc.logoUrl || resort.logo_url || brandingLogo || null;
 
   return (
     <div
@@ -145,18 +151,20 @@ export default function ResortInvoiceReceipt({ doc }) {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <img
-            src={logoSrc}
-            alt=""
-            style={{
-              width: 42,
-              height: 42,
-              borderRadius: 8,
-              objectFit: "cover",
-              border: "2px solid rgba(201, 162, 39, 0.45)",
-              flexShrink: 0,
-            }}
-          />
+          {logoSrc ? (
+            <img
+              src={logoSrc}
+              alt=""
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: 8,
+                objectFit: "cover",
+                border: "2px solid rgba(201, 162, 39, 0.45)",
+                flexShrink: 0,
+              }}
+            />
+          ) : null}
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 15, fontWeight: 800, color: GOLD, letterSpacing: "0.04em" }}>{brand}</div>
             <div style={{ fontSize: 9, color: "#cbd5e1", marginTop: 4, letterSpacing: "0.12em" }}>

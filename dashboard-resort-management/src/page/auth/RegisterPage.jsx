@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Form, Input, Button, message, Spin, Select, DatePicker, Upload, Divider } from "antd";
 import {
   UserOutlined, LockOutlined, MailOutlined,
@@ -11,7 +11,8 @@ import { setAuth } from "../../util/auth";
 import { ProfileStore } from "../../store/ProfileStore";
 import { ROLES } from "../../util/useRole";
 import AuthNavbar from "../../components/layout/AuthNavbar";
-import logoResort from "../../assets/image/LogoResort.jpg";
+import { useBrandingStore } from "../../store/useBrandingStore";
+import ResortLogo from "../../components/brand/ResortLogo";
 import bgRegister from "../../assets/image/BackgroundRegisterPage.jpg";
 
 const getRedirectByRole = (user) => {
@@ -25,9 +26,16 @@ const { Option } = Select;
 
 export default function RegisterPage() {
   const { setProfile, setAccessToken, setPermission } = ProfileStore();
+  const resortName = useBrandingStore((s) => s.resortName);
+  const logoUrl = useBrandingStore((s) => s.logoUrl);
+  const refreshBranding = useBrandingStore((s) => s.refreshBranding);
   const [loading, setLoading]   = useState(false);
   const [fileList, setFileList] = useState([]);
   const [form] = Form.useForm();
+
+  useEffect(() => {
+    refreshBranding();
+  }, [refreshBranding]);
   const navigate = useNavigate();
 
   const handleAuthSuccess = (res, successMsg = "Account created successfully!") => {
@@ -96,9 +104,9 @@ export default function RegisterPage() {
 
           {/* Header */}
           <div className="text-center mb-6">
-            <img src={logoResort} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
+            <ResortLogo src={logoUrl} alt="Resort Logo" className="w-16 h-16 rounded-full object-cover mx-auto mb-2" />
             <h2 className="text-2xl font-bold text-[#102A43] mt-2 mb-1">Create Account</h2>
-            <p className="text-[#829AB1] text-sm">Register to Resort Management System</p>
+            <p className="text-[#829AB1] text-sm">Register to {resortName}</p>
           </div>
 
           {/* Google Button */}

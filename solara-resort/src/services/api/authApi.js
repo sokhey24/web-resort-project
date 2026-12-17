@@ -10,6 +10,16 @@ export async function registerRequest(payload) {
   return data;
 }
 
+export async function verifyRegistrationOtp(payload) {
+  const { data } = await axiosClient.post('auth/verify-registration-otp', payload);
+  return data;
+}
+
+export async function resendRegistrationOtp(email) {
+  const { data } = await axiosClient.post('auth/resend-registration-otp', { email });
+  return data;
+}
+
 export async function logoutRequest() {
   const { data } = await axiosClient.post('auth/logout');
   return data;

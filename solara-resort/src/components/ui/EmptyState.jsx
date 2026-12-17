@@ -8,6 +8,10 @@ export const EmptyState = ({
   description = 'Try adjusting your destination, date range, or search filters to find available sanctuaries.',
   actionText = 'Clear Filters',
   onAction,
+  actionVariant = 'outline',
+  actionSize = 'sm',
+  actionDisabled = false,
+  actionLoading = false,
   icon,
 }) => {
   return (
@@ -23,7 +27,13 @@ export const EmptyState = ({
       </FadeIn>
       {onAction && actionText && (
         <FadeIn delay={0.18} y={8}>
-          <Button variant="outline" size="sm" onClick={onAction}>
+          <Button
+            variant={actionVariant}
+            size={actionSize}
+            onClick={onAction}
+            disabled={actionDisabled}
+            isLoading={actionLoading}
+          >
             {actionText}
           </Button>
         </FadeIn>

@@ -9,28 +9,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-
-const MONTH_ORDER = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const formatCurrency = (value) => `$${Number(value).toLocaleString("en-US")}`;
-
-function normalizeMonthlyRows(monthlyRevenue) {
-  if (!Array.isArray(monthlyRevenue) || monthlyRevenue.length === 0) return [];
-
-  const byKey = new Map();
-  monthlyRevenue.forEach((row) => {
-    const name = row.month;
-    const idx = MONTH_ORDER.findIndex((m) => m.toLowerCase() === String(name).toLowerCase());
-    const short = idx >= 0 ? MONTH_SHORT[idx] : String(name).slice(0, 3);
-    byKey.set(short, { month: short, revenue: Number(row.revenue) || 0, sort: idx >= 0 ? idx : 99 });
-  });
-
-  return [...byKey.values()].sort((a, b) => a.sort - b.sort);
-}
+import { formatChartAxisMoney, formatCurrency } from "../../util/chartMoney";
+import { normalizeMonthlyRevenueSeries } from "../../util/monthlyChartSeries";
 
 const CustomTooltip = ({ active, payload, label, dark }) => {
   if (!active || !payload?.length) return null;
@@ -55,7 +35,7 @@ const CustomTooltip = ({ active, payload, label, dark }) => {
 
 export default function AreaChartAnalaysisPerformance({ monthlyRevenue = [], loading = false, year }) {
   const dark = useDarkMode();
-  const data = useMemo(() => normalizeMonthlyRows(monthlyRevenue), [monthlyRevenue]);
+  const data = useMemo(() => normalizeMonthlyRevenueSeries(monthlyRevenue), [monthlyRevenue]);
 
   const bg = dark ? "#1f2937" : "#ffffff";
   const border = dark ? "#374151" : "#e5e7eb";
@@ -72,7 +52,7 @@ export default function AreaChartAnalaysisPerformance({ monthlyRevenue = [], loa
 
   return (
     <div
-      className="w-full overflow-hidden rounded-xl border p-5 shadow-sm transition-colors duration-200"
+      className="w-full min-w-0 overflow-hidden rounded-xl border p-5 shadow-sm transition-colors duration-200"
       style={{ background: bg, borderColor: border }}
     >
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -92,20 +72,14 @@ export default function AreaChartAnalaysisPerformance({ monthlyRevenue = [], loa
         </div>
       </div>
 
-      <div className="h-[380px] w-full">
+      <div className="h-[380px] w-full min-w-0">
         {loading ? (
           <div
             className={`h-full w-full rounded-lg animate-pulse ${dark ? "bg-gray-700/50" : "bg-slate-100"}`}
           />
-        ) : data.length === 0 ? (
-          <div
-            className={`flex h-full items-center justify-center text-sm ${dark ? "text-gray-400" : "text-slate-500"}`}
-          >
-            No paid revenue for this period.
-          </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+            <AreaChart data={data} margin={{ top: 10, right: 16, left: 4, bottom: 8 }}>
               <defs>
                 <linearGradient id="paidRevenueGradient" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#6366f1" stopOpacity={0.5} />
@@ -117,14 +91,15 @@ export default function AreaChartAnalaysisPerformance({ monthlyRevenue = [], loa
                 dataKey="month"
                 axisLine={{ stroke: axisColor }}
                 tickLine={false}
-                tick={{ fill: tickColor, fontSize: 12 }}
+                tick={{ fill: tickColor, fontSize: 11 }}
+                interval={0}
               />
               <YAxis
                 axisLine={{ stroke: axisColor }}
                 tickLine={false}
-                tick={{ fill: tickColor, fontSize: 12 }}
-                width={65}
-                tickFormatter={(value) => `$${value / 1000}k`}
+                tick={{ fill: tickColor, fontSize: 11 }}
+                width={56}
+                tickFormatter={formatChartAxisMoney}
               />
               <Tooltip
                 content={<CustomTooltip dark={dark} />}

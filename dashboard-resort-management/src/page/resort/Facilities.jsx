@@ -4,7 +4,7 @@ import {
   MdKeyboardArrowDown, MdSearch, MdClose,
 } from "react-icons/md";
 import { useDarkMode } from "../../util/DarkModeContext";
-import { Button } from "antd";
+import { Alert, Button } from "antd";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { request } from "../../util/request";
 import useCatalogData from "../../hooks/useCatalogData";
@@ -273,7 +273,23 @@ export default function Facilities() {
 
   return (
     <div className={`min-h-full rounded-xl p-4 transition-colors duration-200 ${dark ? "bg-gray-900" : "bg-[#F5F8FC]"}`} style={{ fontFamily: "Inter, Poppins, sans-serif" }}>
-      <h2 className={`text-[26px] font-bold mb-5 ${titleCls}`}>Facilities</h2>
+      <h2 className={`text-[26px] font-bold mb-1 ${titleCls}`}>Resort Amenities &amp; Features</h2>
+      <p className={`text-sm mb-4 ${dark ? "text-gray-400" : "text-[#829AB1]"}`}>
+        ការគ្រប់គ្រងសេវាកម្ម និងសម្ភារៈបន្ថែម ដូចជា អាងហែលទឹក ស្ប៉ា...
+      </p>
+
+      <Alert
+        type="info"
+        showIcon
+        className="mb-5"
+        message="Looking to update a Branch Sanctuary cover photo?"
+        description={
+          <span>
+            Branch cover photos and landing page media are managed in the{" "}
+            <a href="/manager/resort?tab=branch_editor">Sanctuary / Branch Editor</a>.
+          </span>
+        }
+      />
 
       {loadError && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between">

@@ -3,6 +3,7 @@ import { useLocation, useParams } from 'react-router-dom';
 import { useRoomDetail } from '../../hooks/useCatalog.js';
 
 const BRANCH_PATH_PATTERNS = [
+  /^\/facilities\/([^/]+)/i,
   /^\/branches\/([^/]+)/i,
   /^\/branch\/([^/]+)/i,
   /^\/locations\/([^/]+)/i,

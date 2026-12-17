@@ -6,6 +6,7 @@ import { Button } from '../../components/ui/Button.jsx';
 import { Input } from '../../components/ui/Input.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { resolveSafeInternalPath } from '../../util/safeRedirect.js';
+import { AuthPortalLayout } from '../../components/auth/AuthPortalLayout.jsx';
 
 export const LoginPage = () => {
   const navigate = useNavigate();
@@ -17,7 +18,10 @@ export const LoginPage = () => {
 
   const [email, setEmail] = useState(() => location.state?.email ?? '');
   const [password, setPassword] = useState('');
-  const [registeredNotice] = useState(() => Boolean(location.state?.registered));
+  const [accountReadyNotice] = useState(() => Boolean(location.state?.verified));
+  const [registeredNotice] = useState(
+    () => Boolean(location.state?.registered) && !location.state?.verified
+  );
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [twoFactorToken, setTwoFactorToken] = useState(null);
@@ -52,6 +56,15 @@ export const LoginPage = () => {
     }
 
     if (!result.ok) {
+      if (result.requiresVerification) {
+        navigate('/verify-email', {
+          state: {
+            email: result.email ?? email,
+            unverified: true,
+          },
+        });
+        return;
+      }
       setError(result.error || 'Unable to sign in.');
       return;
     }
@@ -93,8 +106,8 @@ export const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen pt-28 pb-16 flex items-center justify-center px-4 sm:px-6 lg:px-8 bg-bg">
-      <div className="w-full max-w-md bg-surface border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
+    <AuthPortalLayout>
+      <div className="w-full max-w-md bg-surface/95 backdrop-blur-sm border border-border p-8 sm:p-10 rounded-[var(--radius-modal)] shadow-2xl text-center space-y-6">
         <div className="flex justify-center">
           {twoFactorToken ? (
             <div className="w-12 h-12 rounded-xl bg-gold/15 border border-gold/40 flex items-center justify-center text-gold">
@@ -123,6 +136,15 @@ export const LoginPage = () => {
                 )}
           </p>
         </div>
+
+        {accountReadyNotice && !error && !twoFactorToken && (
+          <div className="p-3 rounded-[var(--radius-button)] bg-gold/10 border border-gold/30 text-xs text-text text-left">
+            {t(
+              'auth.accountReadySignIn',
+              'Your account is ready. Please enter your password to sign in.'
+            )}
+          </div>
+        )}
 
         {registeredNotice && !error && !twoFactorToken && (
           <div className="p-3 rounded-[var(--radius-button)] bg-gold/10 border border-gold/30 text-xs text-text text-left">
@@ -235,6 +257,6 @@ export const LoginPage = () => {
           </div>
         )}
       </div>
-    </div>
+    </AuthPortalLayout>
   );
 };

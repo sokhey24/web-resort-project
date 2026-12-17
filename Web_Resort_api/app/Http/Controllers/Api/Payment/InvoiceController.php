@@ -37,7 +37,44 @@ class InvoiceController extends Controller
             $q->whereHas('booking.rooms', fn ($r) => $r->where('branch_id', (int) $branchId));
         }
 
-        return response()->json(['data' => $q->latest()->get()]);
+        $date = $request->query('date');
+        $month = $request->query('month');
+        $year = $request->query('year');
+        if ($date) {
+            $q->whereDate('issued_at', $date);
+        } elseif ($month) {
+            $q->whereMonth('issued_at', (int) $month)
+                ->whereYear('issued_at', (int) ($year ?? now()->year));
+        } elseif ($year) {
+            $q->whereYear('issued_at', (int) $year);
+        }
+
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $like = '%'.$search.'%';
+            $q->where(function ($outer) use ($like) {
+                $outer->where('invoice_number', 'like', $like)
+                    ->orWhereHas('booking', function ($b) use ($like) {
+                        $b->where('booking_code', 'like', $like)
+                            ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like)->orWhere('email', 'like', $like));
+                    });
+            });
+        }
+
+        $perPage = min(50, max(1, (int) $request->query('per_page', 10)));
+        $paginator = $q->latest()->paginate($perPage);
+
+        return response()->json([
+            'data' => $paginator->items(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'from' => $paginator->firstItem(),
+                'to' => $paginator->lastItem(),
+            ],
+        ]);
     }
 
     public function show(Request $request, Invoice $invoice): JsonResponse
